@@ -76,7 +76,10 @@ public sealed class InstanceCatalog
     {
         var installRoot = instancesRoot ?? Path.Combine(_root, "instances");
         var root = Path.Combine(installRoot, SafeName(instanceKey ?? version));
-        var id = loader == "原版" ? version : FindLoaderId(root, version, loader, loaderVersion) ?? version;
+        var id = loader == "Fabric" ? $"fabric-loader-{loaderVersion}-{version}" :
+            loader == "原版" ? version : FindLoaderId(root, version, loader, loaderVersion) ?? version;
+        if (loader == "Fabric" && !File.Exists(Path.Combine(root, "versions", id, id + ".json")))
+            throw new InvalidDataException("安装目录中缺少所选 Fabric 配置。");
         if (loaderVersion.Length == 0 && id != version)
         {
             var prefix = version + (loader.Equals("Fabric", StringComparison.OrdinalIgnoreCase) ? "-fabric-" : "-forge-");
@@ -237,7 +240,10 @@ public sealed class InstanceCatalog
 
 public sealed class GameLaunchService
 {
-    public async Task LaunchOfflineAsync(InstanceProfile profile, string name, CancellationToken cancellationToken = default, GamePerformanceSettings? performance = null)
+    public Task LaunchOfflineAsync(InstanceProfile profile, string name, CancellationToken cancellationToken = default, GamePerformanceSettings? performance = null)
+        => LaunchAsync(profile, name, null, null, performance, cancellationToken);
+
+    internal async Task LaunchAsync(InstanceProfile profile, string name, string? preparedJava, LittleSkinLogin? session, GamePerformanceSettings? performance, CancellationToken cancellationToken = default)
     {
         if (!File.Exists(profile.VersionJsonPath)) throw new FileNotFoundException("找不到此版本的启动配置。", profile.VersionJsonPath);
         var id = Path.GetFileNameWithoutExtension(profile.VersionJsonPath);
@@ -248,7 +254,7 @@ public sealed class GameLaunchService
         var root = chain[0];
         var clientJar = FindClientJar(profile, chain, id);
         if (!File.Exists(clientJar)) throw new FileNotFoundException("找不到 Minecraft 游戏文件。", clientJar);
-        var java = ResolveJava(profile, chain);
+        var java = preparedJava ?? ResolveJava(profile, chain);
         if (!File.Exists(java)) throw new FileNotFoundException("找不到此版本所需的 Java。请重新安装版本，或确认 PCL2 的 Java 路径。", java);
         Directory.CreateDirectory(profile.GameDirectory);
         ApplyGameOptions(profile, performance);
@@ -257,21 +263,29 @@ public sealed class GameLaunchService
         ExtractNatives(chain, profile.BaseDirectory, natives);
         var clientLibraries = GetLibraryPaths(chain, profile.BaseDirectory);
         var classpath = string.Join(Path.PathSeparator, clientLibraries.Append(clientJar));
-        var uuid = CreateOfflineUuid(name);
+        var uuid = session?.SelectedProfile?.Id ?? CreateOfflineUuid(name);
+        var token = session?.AccessToken ?? "0";
+        var userType = session == null ? "legacy" : "mojang";
         var substitutions = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["${auth_player_name}"] = name, ["${version_name}"] = id, ["${game_directory}"] = GetLaunchDirectory(profile),
             ["${assets_root}"] = Path.Combine(profile.BaseDirectory, "assets"), ["${assets_index_name}"] = ReadText(chain, "assets", "legacy"),
-            ["${auth_uuid}"] = uuid, ["${auth_access_token}"] = "0", ["${clientid}"] = "0", ["${auth_xuid}"] = "0",
-            ["${user_type}"] = "legacy", ["${version_type}"] = "release", ["${user_properties}"] = "{}", ["${classpath}"] = classpath,
+            ["${auth_uuid}"] = uuid, ["${auth_access_token}"] = token, ["${clientid}"] = "0", ["${auth_xuid}"] = "0",
+            ["${auth_session}"] = $"token:{token}:{uuid}", ["${user_type}"] = userType, ["${version_type}"] = "release", ["${user_properties}"] = "{}", ["${classpath}"] = classpath,
             ["${library_directory}"] = Path.Combine(profile.BaseDirectory, "libraries"), ["${natives_directory}"] = natives,
             ["${launcher_name}"] = "CIE", ["${launcher_version}"] = "0.1.0", ["${resolution_width}"] = "1280",
             ["${resolution_height}"] = "720", ["${primary_jar}"] = clientJar
         };
         var jvm = GetArgs(chain, "jvm", substitutions, true);
         var game = GetArgs(chain, "game", substitutions, false);
-        SetArg(game, "--username", name); SetArg(game, "--uuid", uuid); SetArg(game, "--accessToken", "0");
-        SetArg(game, "--userType", "legacy"); SetArg(game, "--versionType", "release");
+        SetArg(game, "--username", name); SetArg(game, "--uuid", uuid); SetArg(game, "--accessToken", token);
+        SetArg(game, "--userType", userType); SetArg(game, "--versionType", "release");
+        if (session != null)
+        {
+            await LittleSkinService.ValidateAsync(session, cancellationToken);
+            var agent = await LittleSkinService.GetAgentAsync(cancellationToken);
+            jvm.Insert(0, $"-javaagent:{agent}={LittleSkinService.Server}");
+        }
         if (!jvm.Contains("-cp") && !jvm.Contains("-classpath")) { jvm.Add("-cp"); jvm.Add(classpath); }
         AddJvmArg(jvm, "-Djava.library.path=", "-Djava.library.path=" + natives);
         AddJvmArg(jvm, "-Dminecraft.launcher.brand=", "-Dminecraft.launcher.brand=CIE");
@@ -340,7 +354,7 @@ public sealed class GameLaunchService
         else lines.Add(prefix + value);
     }
 
-    private static string GetLaunchDirectory(InstanceProfile profile) =>
+    internal static string GetLaunchDirectory(InstanceProfile profile) =>
         profile.Imported && profile.UsePclFiles ? Path.GetDirectoryName(profile.VersionJsonPath)! : profile.GameDirectory;
 
     private static List<JsonElement> LoadVersionChain(InstanceProfile profile, List<JsonDocument> documents)
@@ -475,7 +489,7 @@ public sealed class GameLaunchService
     private static List<string> GetLibraryPaths(IReadOnlyList<JsonElement> roots, string baseDir)
     {
         var paths = new List<string>();
-        foreach (var root in roots.Reverse())
+        foreach (var root in roots)
         {
             if (!TryObjectProperty(root, "libraries", out var libs) || libs.ValueKind != JsonValueKind.Array) continue;
             foreach (var lib in libs.EnumerateArray())
@@ -552,7 +566,9 @@ public sealed class GameLaunchService
     private static List<string> GetArgs(IReadOnlyList<JsonElement> roots, string group, IReadOnlyDictionary<string, string> map, bool jvm)
     {
         var args = new List<string>();
-        var hasModernArgs = false;
+        // Older vanilla profiles carry the complete argument string, while Fabric adds a modern overlay.
+        var legacyRoot = roots.FirstOrDefault(r => TryObjectProperty(r, "minecraftArguments", out _));
+        var hasModernBaseArgs = false;
         foreach (var root in roots.Reverse())
         {
             if (!TryObjectProperty(root, "arguments", out var all)) continue;
@@ -569,7 +585,7 @@ public sealed class GameLaunchService
                 array = all;
             }
             else continue;
-            hasModernArgs = true;
+            if (root.Equals(roots[^1])) hasModernBaseArgs = true;
             foreach (var item in array.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.String) args.Add(Expand(item.GetString()!, map));
@@ -580,12 +596,11 @@ public sealed class GameLaunchService
                 }
             }
         }
-        if (!jvm && !hasModernArgs)
+        if (!jvm && !hasModernBaseArgs)
         {
-            var legacyRoot = roots.FirstOrDefault(r => TryObjectProperty(r, "minecraftArguments", out _));
             if (legacyRoot.ValueKind != JsonValueKind.Undefined && TryObjectProperty(legacyRoot, "minecraftArguments", out var legacy))
-                args.AddRange(System.Text.RegularExpressions.Regex.Matches(Expand(legacy.GetString() ?? "", map), "(?:\\\"([^\\\"]*)\\\"|([^\\s]+))")
-                    .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
+                args.InsertRange(0, System.Text.RegularExpressions.Regex.Matches(legacy.GetString() ?? "", "(?:\\\"([^\\\"]*)\\\"|([^\\s]+))")
+                    .Select(m => Expand(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, map)));
         }
         return args;
     }

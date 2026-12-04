@@ -535,10 +535,11 @@ public partial class MainWindow : Window
         try
         {
             var loader = InstallLoaderComboBox.SelectedIndex switch { 1 => "Fabric", 2 => "Forge", _ => "原版" };
-            await _installer.InstallAsync(version.Id, version.Url, progress, loader, installRoot: _installRoot);
-            if (loader == "原版") _catalog.RegisterLocal(version.Id, instancesRoot: _installRoot);
-            else _catalog.RegisterLocal(version.Id, loader, "", instancesRoot: _installRoot);
+            var instanceKey = loader == "Fabric" ? version.Id + "-Fabric" : null;
+            var installedLoader = await _installer.InstallAsync(version.Id, version.Url, progress, loader, instanceKey, installRoot: _installRoot);
+            var installed = _catalog.RegisterLocal(version.Id, loader, installedLoader, instanceKey, _installRoot);
             LoadInstances();
+            VersionComboBox.SelectedItem = _instances.Find(p => p.Id == installed.Id);
             GameStatusText.Text = $"Minecraft {version.Id}（{loader}）已安装。";
         }
         catch (Exception ex)
@@ -562,6 +563,7 @@ public partial class MainWindow : Window
         try
         {
             var manifest = await _versionService.GetManifestAsync();
+            _latestReleaseId = manifest.Latest.Release;
             _versions = manifest.Versions;
             VersionsListView.ItemsSource = _versions;
             RefreshHomeInstances();
@@ -1887,8 +1889,8 @@ public partial class MainWindow : Window
             var packName = root.TryGetProperty("name", out var nameElement) ? nameElement.GetString() : null;
             var instanceKey = $"pack-{Guid.NewGuid():N}";
             var packProgress = new Progress<InstallProgress>(p => GameStatusText.Text = $"安装整合包：{p.Message}");
-            await _installer.InstallAsync(gameVersion, metadata.Url, packProgress, loader, instanceKey, requestedLoaderVersion, _installRoot);
-            var profile = _catalog.RegisterLocal(gameVersion, loader, "", instanceKey, _installRoot);
+            var installedLoader = await _installer.InstallAsync(gameVersion, metadata.Url, packProgress, loader, instanceKey, requestedLoaderVersion, _installRoot);
+            var profile = _catalog.RegisterLocal(gameVersion, loader, installedLoader, instanceKey, _installRoot);
             if (!string.IsNullOrWhiteSpace(packName)) profile.CustomName = packName.Trim();
 
             var instanceRoot = profile.BaseDirectory;
@@ -1987,8 +1989,8 @@ public partial class MainWindow : Window
         var packName = root.TryGetProperty("name", out var name) ? name.GetString() : null;
         var instanceKey = $"curseforge-{Guid.NewGuid():N}";
         var progress = new Progress<InstallProgress>(state => GameStatusText.Text = $"安装整合包：{state.Message}");
-        await _installer.InstallAsync(gameVersion, metadata.Url, progress, loader, instanceKey, loaderVersion, _installRoot);
-        var profile = _catalog.RegisterLocal(gameVersion, loader, loaderVersion ?? "", instanceKey, _installRoot);
+        var installedLoader = await _installer.InstallAsync(gameVersion, metadata.Url, progress, loader, instanceKey, loaderVersion, _installRoot);
+        var profile = _catalog.RegisterLocal(gameVersion, loader, installedLoader, instanceKey, _installRoot);
         if (!string.IsNullOrWhiteSpace(packName)) profile.CustomName = packName.Trim();
 
         var overridesPrefix = root.TryGetProperty("overrides", out var overrides) ? overrides.GetString() ?? "overrides" : "overrides";
@@ -2439,7 +2441,9 @@ public partial class MainWindow : Window
 
     private async Task LaunchProfileAsync(InstanceProfile profile)
     {
-        if (!Regex.IsMatch(_offlineName, "^[A-Za-z0-9_]{3,16}$"))
+        var session = _littleSkin;
+        var playerName = session?.SelectedProfile?.Name ?? _offlineName;
+        if (session == null && !Regex.IsMatch(playerName, "^[A-Za-z0-9_]{3,16}$"))
         {
             GameStatusText.Text = "请先在玩家资料页设置有效的离线昵称。";
             return;
@@ -2447,18 +2451,19 @@ public partial class MainWindow : Window
         try
         {
             GameStatusText.Text = $"正在启动 {profile.DisplayName}…";
+            string? java = null;
             if (!profile.Imported || !profile.UsePclFiles)
             {
                 var javaProgress = new Progress<InstallProgress>(state => GameStatusText.Text = state.Message);
-                await _installer.EnsureJavaRuntimeAsync(profile, javaProgress);
+                java = await _installer.EnsureJavaRuntimeAsync(profile, javaProgress);
             }
             var maxFps = GameFpsComboBox.SelectedItem is ComboBoxItem option && int.TryParse(option.Tag?.ToString(), out var parsedFps) ? parsedFps : 144;
-            await _launchService.LaunchOfflineAsync(profile, _offlineName,
-                performance: new GamePerformanceSettings(maxFps, OptimizePerformanceCheckBox.IsChecked == true));
+            await _launchService.LaunchAsync(profile, playerName, java, session,
+                new GamePerformanceSettings(maxFps, OptimizePerformanceCheckBox.IsChecked == true));
             profile.LastPlayed = DateTime.Now;
             _catalog.Save(_catalog.Load().Select(p => p.Id == profile.Id ? profile : p));
             LoadInstances();
-            GameStatusText.Text = $"已启动 {profile.DisplayName}，玩家 {_offlineName}";
+            GameStatusText.Text = $"已启动 {profile.DisplayName}，玩家 {playerName}";
         }
         catch (Exception ex)
         {
@@ -2592,7 +2597,7 @@ internal sealed class ModrinthHashes
 
 public sealed record InstallProgress(string Message, int Percent);
 
-internal sealed class MinecraftInstaller
+internal sealed partial class MinecraftInstaller
 {
     private const string RuntimeIndexUrl = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromMinutes(10) };
@@ -2605,7 +2610,7 @@ internal sealed class MinecraftInstaller
     private static readonly HttpClient InstallerClient = new() { Timeout = TimeSpan.FromMinutes(10) };
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> DownloadPathLocks = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task InstallAsync(string versionId, string metadataUrl, IProgress<InstallProgress> progress, string loader = "原版", string? instanceKey = null, string? requestedLoaderVersion = null, string? installRoot = null)
+    public async Task<string> InstallAsync(string versionId, string metadataUrl, IProgress<InstallProgress> progress, string loader = "原版", string? instanceKey = null, string? requestedLoaderVersion = null, string? installRoot = null)
     {
         progress.Report(new("读取版本信息…", 1));
         using var metadataResponse = await DownloadSource.GetSuccessfulResponseAsync(Client, metadataUrl);
@@ -2613,6 +2618,7 @@ internal sealed class MinecraftInstaller
         var metadata = System.Text.Json.JsonSerializer.Deserialize<VersionDetails>(metadataJson, JsonOptions)
             ?? throw new InvalidDataException("Minecraft 版本 JSON 为空。");
         var id = SafeName(string.IsNullOrWhiteSpace(metadata.Id) ? versionId : metadata.Id);
+        var fabric = loader == "Fabric" ? await ResolveFabricProfileAsync(id, requestedLoaderVersion, progress) : null;
         var instance = Path.Combine(installRoot ?? Root, SafeName(instanceKey ?? versionId));
         var versionDirectory = Path.Combine(instance, "versions", id);
         var librariesDirectory = Path.Combine(instance, "libraries");
@@ -2659,17 +2665,23 @@ internal sealed class MinecraftInstaller
 
         var component = metadata.JavaVersion?.Component;
         if (string.IsNullOrWhiteSpace(component)) component = InferRuntime(id);
-        await InstallRuntimeAsync(instance, component, progress);
+        var javaPath = await InstallRuntimeAsync(instance, component, metadata.JavaVersion?.MajorVersion, progress);
         var loaderVersion = "";
-        if (loader == "Fabric") loaderVersion = await InstallFabricAsync(instance, id, component, progress, requestedLoaderVersion);
-        else if (loader == "Forge") loaderVersion = await InstallForgeAsync(instance, id, component, progress, requestedLoaderVersion);
+        if (fabric != null)
+        {
+            await InstallFabricProfileAsync(instance, fabric, progress);
+            loaderVersion = fabric.LoaderVersion;
+        }
+        else if (loader == "Forge") loaderVersion = await InstallForgeAsync(instance, id, javaPath, progress, requestedLoaderVersion);
         await File.WriteAllTextAsync(Path.Combine(instance, "installed.txt"), $"{id}\nJava runtime: {component}\nLoader: {loader} {loaderVersion}\n");
-        progress.Report(new($"Minecraft {id}（{loader} {loaderVersion}）安装完成；Java 已按版本隔离。", 100));
+        progress.Report(new($"Minecraft {id}（{loader} {loaderVersion}）安装完成，已匹配所需 Java。", 100));
+        return loaderVersion;
     }
 
-    public async Task EnsureJavaRuntimeAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
+    public async Task<string> EnsureJavaRuntimeAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
     {
         string? component = null;
+        int? major = null;
         var path = profile.VersionJsonPath;
         for (var depth = 0; depth < 8 && File.Exists(path); depth++)
         {
@@ -2679,6 +2691,7 @@ internal sealed class MinecraftInstaller
                 && java.TryGetProperty("component", out var componentValue))
             {
                 component = componentValue.GetString();
+                if (java.TryGetProperty("majorVersion", out var value) && value.TryGetInt32(out var number)) major = number;
                 if (!string.IsNullOrWhiteSpace(component)) break;
             }
             if (!root.TryGetProperty("inheritsFrom", out var parent)) break;
@@ -2686,57 +2699,11 @@ internal sealed class MinecraftInstaller
             path = Path.Combine(profile.BaseDirectory, "versions", parentId, parentId + ".json");
         }
         component ??= InferRuntime(profile.GameVersion);
-        await InstallRuntimeAsync(profile.GameDirectory, component, progress);
+        return await InstallRuntimeAsync(profile.GameDirectory, component, major, progress);
     }
 
-    private async Task<string> InstallFabricAsync(string instance, string gameVersion, string javaComponent, IProgress<InstallProgress> progress, string? requestedVersion = null)
-    {
-        progress.Report(new("查找适用于此 Minecraft 版本的 Fabric…", 86));
-        using var gameResponse = await DownloadSource.GetSuccessfulResponseAsync(InstallerClient, "https://meta.fabricmc.net/v2/versions/game");
-        using var games = await System.Text.Json.JsonDocument.ParseAsync(await gameResponse.Content.ReadAsStreamAsync());
-        var supportedGames = games.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array
-            ? games.RootElement.EnumerateArray()
-                .Where(item => item.TryGetProperty("version", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String)
-                .Select(item => item.GetProperty("version").GetString()!)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!supportedGames.Contains(gameVersion))
-            throw new InvalidDataException($"Fabric 尚未提供 Minecraft {gameVersion} 的版本。请改选“原版”或 Forge；可用 Fabric 版本以官方清单为准。");
-        using var response = await DownloadSource.GetSuccessfulResponseAsync(InstallerClient, $"https://meta.fabricmc.net/v2/versions/loader/{Uri.EscapeDataString(gameVersion)}");
-        using var versions = await System.Text.Json.JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
-        var loader = versions.RootElement.EnumerateArray().FirstOrDefault(item =>
-            item.TryGetProperty("loader", out var info)
-            && (string.IsNullOrWhiteSpace(requestedVersion)
-                ? info.TryGetProperty("stable", out var stable) && stable.GetBoolean()
-                : info.TryGetProperty("version", out var version) && version.GetString() == requestedVersion));
-        if (loader.ValueKind != System.Text.Json.JsonValueKind.Object)
-            throw new InvalidDataException($"Fabric 暂不支持 Minecraft {gameVersion}。");
-        var loaderVersion = loader.GetProperty("loader").GetProperty("version").GetString()!;
-        using var installerResponse = await DownloadSource.GetSuccessfulResponseAsync(InstallerClient, "https://meta.fabricmc.net/v2/versions/installer");
-        using var installers = await System.Text.Json.JsonDocument.ParseAsync(await installerResponse.Content.ReadAsStreamAsync());
-        var installer = installers.RootElement.EnumerateArray().FirstOrDefault(item =>
-            item.TryGetProperty("stable", out var stable) && stable.GetBoolean());
-        if (installer.ValueKind != System.Text.Json.JsonValueKind.Object)
-            throw new InvalidDataException("暂时无法取得 Fabric 安装器版本。");
-        var installerVersion = installer.GetProperty("version").GetString()!;
-        var installerUrl = installer.GetProperty("url").GetString();
-        if (string.IsNullOrWhiteSpace(installerUrl))
-            throw new InvalidDataException("Fabric 安装器清单没有提供下载地址。");
-        var installerJar = Path.Combine(instance, "installer-cache", $"fabric-installer-{installerVersion}.jar");
-        await DownloadOneAsync(new DownloadTask(installerUrl, installerJar, null));
-        var java = Path.Combine(instance, "runtime", javaComponent, "bin", "java.exe");
-        var arguments = new List<string> { "client", "-dir", instance, "-mcversion", gameVersion, "-loader", loaderVersion, "-noprofile" };
-        if (DownloadSource.Mode == "bmclapi")
-        {
-            arguments.Add("-metaurl"); arguments.Add("https://bmclapi2.bangbang93.com/fabric-meta/");
-            arguments.Add("-mavenurl"); arguments.Add("https://bmclapi2.bangbang93.com/maven/");
-        }
-        await RunInstallerAsync(java, installerJar, arguments, instance);
-        progress.Report(new($"Fabric {loaderVersion} 已安装到独立实例。", 97));
-        return loaderVersion;
-    }
 
-    private async Task<string> InstallForgeAsync(string instance, string gameVersion, string javaComponent, IProgress<InstallProgress> progress, string? requestedVersion = null)
+    private async Task<string> InstallForgeAsync(string instance, string gameVersion, string java, IProgress<InstallProgress> progress, string? requestedVersion = null)
     {
         progress.Report(new("查找 Forge 推荐版本…", 86));
         using var response = await DownloadSource.GetSuccessfulResponseAsync(InstallerClient, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json");
@@ -2778,7 +2745,6 @@ internal sealed class MinecraftInstaller
         }
         if (installerJar.Length == 0)
             throw new InvalidDataException($"Forge 安装器下载失败。尝试版本：{string.Join("、", builds)}。{downloadFailure?.Message}", downloadFailure);
-        var java = Path.Combine(instance, "runtime", javaComponent, "bin", "java.exe");
         await RunInstallerAsync(java, installerJar, ["--installClient", instance], instance);
         progress.Report(new($"Forge {build} 已安装到独立实例。", 97));
         return build;
@@ -2818,8 +2784,18 @@ internal sealed class MinecraftInstaller
         }
     }
 
-    private static async Task InstallRuntimeAsync(string instance, string component, IProgress<InstallProgress> progress)
+    private static async Task<string> InstallRuntimeAsync(string instance, string component, int? major, IProgress<InstallProgress> progress)
     {
+        SafeName(component);
+        var runtimeDirectory = JavaRuntimeFinder.Cache(instance, component);
+        var existing = JavaRuntimeFinder.Find(instance, component, major ?? JavaRuntimeFinder.Major(component));
+        if (existing != null) { progress.Report(new($"使用已有 Java：{existing}", 96)); return existing; }
+        Directory.CreateDirectory(runtimeDirectory);
+        using var installLock = await LockRuntimeAsync(Path.Combine(runtimeDirectory, ".install-lock"));
+        var javaPath = Path.Combine(runtimeDirectory, "bin", "java.exe");
+        var marker = Path.Combine(runtimeDirectory, ".complete");
+        if (File.Exists(marker) && File.Exists(javaPath) && JavaRuntimeFinder.HasVm(runtimeDirectory)
+            && await File.ReadAllTextAsync(marker) == component) return javaPath;
         progress.Report(new("获取 Java 运行时清单…", 85));
         using var response = await DownloadSource.GetSuccessfulResponseAsync(Client, RuntimeIndexUrl);
         using var runtimeIndex = await System.Text.Json.JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
@@ -2855,9 +2831,6 @@ internal sealed class MinecraftInstaller
             || manifestUrl.ValueKind != System.Text.Json.JsonValueKind.String)
             throw new InvalidDataException($"Mojang 没有提供 {platformKey} 的 {component} Java 下载清单。");
 
-        var runtimeDirectory = Path.Combine(instance, "runtime", SafeName(component));
-        var javaPath = Path.Combine(runtimeDirectory, "bin", "java.exe");
-        if (File.Exists(javaPath)) { progress.Report(new($"已存在此版本专用 Java（{component}）。", 98)); return; }
         var runtime = await GetJsonAsync<RuntimeManifest>(manifestUrl.GetString()!);
         var files = runtime.Files ?? [];
         var runtimeDownloads = new List<DownloadTask>();
@@ -2870,6 +2843,19 @@ internal sealed class MinecraftInstaller
         }
         await DownloadManyAsync(runtimeDownloads, $"安装独立 Java（{component}）", 86, 98, progress);
         if (!File.Exists(javaPath)) throw new InvalidDataException("Java 运行时缺少 bin\\java.exe 文件。");
+        await File.WriteAllTextAsync(marker, component);
+        return javaPath;
+    }
+
+    private static async Task<FileStream> LockRuntimeAsync(string path)
+    {
+        var wait = Stopwatch.StartNew();
+        while (true)
+        {
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 && wait.Elapsed < TimeSpan.FromMinutes(15))
+            { await Task.Delay(500); }
+        }
     }
 
     private static async Task DownloadManyAsync(List<DownloadTask> tasks, string phase, int start, int end, IProgress<InstallProgress> progress)
@@ -2896,7 +2882,7 @@ internal sealed class MinecraftInstaller
         Directory.CreateDirectory(Path.GetDirectoryName(task.Path)!);
         var pathLock = DownloadPathLocks.GetOrAdd(Path.GetFullPath(task.Path), static _ => new SemaphoreSlim(1, 1));
         await pathLock.WaitAsync();
-        var temp = task.Path + ".part";
+        var temp = task.Path + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
             if (File.Exists(task.Path) && await VerifySha1Async(task.Path, task.Sha1)) return;
