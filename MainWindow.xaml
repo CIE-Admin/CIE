@@ -447,7 +447,11 @@
                             <TextBlock Text="也可以将整合包 .zip / .mrpack 拖到主页或版本管理页安装"
                                        Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,5,0,0"/>
 
-                            <StackPanel Orientation="Horizontal" Margin="0,16,0,0" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button x:Name="AccountModeButton" Content="LittleSkin 登录" Click="AccountMode_Click" Padding="10,4"/>
+                                <TextBlock x:Name="AccountStatus" Text="当前使用离线昵称" VerticalAlignment="Center" Margin="10,0"/>
+                            </StackPanel>
+                            <StackPanel x:Name="OfflineControls" Orientation="Horizontal" Margin="0,8,0,0" VerticalAlignment="Center">
                                 <Button x:Name="HomeSkinButton" Padding="2" Width="48" Height="48" Click="OpenSkinWardrobeButton_Click"
                                         Background="{DynamicResource SurfaceBrush}" BorderThickness="0" ToolTip="打开皮肤衣柜">
                                     <Image x:Name="SkinPreviewImage" Stretch="Uniform"/>
@@ -477,6 +481,7 @@
                                                Foreground="{DynamicResource SubtleTextBrush}"
                                                FontSize="12"/>
 
+                                    <StackPanel Orientation="Horizontal">
                                     <ComboBox x:Name="VersionComboBox"
                                               Width="220"
                                               Height="35"
@@ -485,6 +490,10 @@
                                               Foreground="Black"
                                               BorderThickness="0"
                                               DisplayMemberPath="DisplayName"/>
+                                    <Button Content="打开存档" Margin="8,8,0,0" Padding="10,4"
+                                            IsEnabled="{Binding ElementName=VersionComboBox, Path=HasItems}"
+                                            Click="OpenSelectedSaves_Click"/>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 
@@ -581,6 +590,9 @@
                                 <Button x:Name="InstallVersionButton" Content="安装所选版本" DockPanel.Dock="Right"
                                         Padding="18,10" Foreground="{DynamicResource OnAccentTextBrush}" Background="{DynamicResource AccentBrush}"
                                         BorderThickness="0" Cursor="Hand" Click="InstallVersionButton_Click"/>
+                                <Button Content="一键安装最新原版" DockPanel.Dock="Right" Margin="0,0,8,0"
+                                        IsEnabled="{Binding ElementName=InstallVersionButton, Path=IsEnabled}"
+                                        Click="InstallLatestRelease_Click"/>
                                 <TextBlock x:Name="InstallStatusText" Text="选择版本后即可安装。"
                                            Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                             </DockPanel>
@@ -666,11 +678,26 @@
                                             <TextBlock.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard RepeatBehavior="Forever" AutoReverse="True"><DoubleAnimation Storyboard.TargetName="SwingRotate" Storyboard.TargetProperty="Angle" From="-12" To="12" Duration="0:0:1.2"/></Storyboard></BeginStoryboard></EventTrigger></TextBlock.Triggers>
                                         </TextBlock>
                                     </Canvas>
+                                    <Button x:Name="GhostGreetingButton" Canvas.Left="65" Canvas.Top="15" Width="54" Height="38"
+                                            Cursor="Hand" ToolTip="听听小幽灵想说什么" AutomationProperties.Name="听小幽灵的问候"
+                                            Click="GhostGreeting_Click">
+                                        <Button.Template><ControlTemplate TargetType="Button">
+                                            <Border Background="Transparent"/>
+                                        </ControlTemplate></Button.Template>
+                                    </Button>
+                                    <Popup x:Name="GhostGreetingPopup" PlacementTarget="{Binding ElementName=GhostGreetingButton}"
+                                           Placement="Top" AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade">
+                                        <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource AccentLightBrush}"
+                                                BorderThickness="1" CornerRadius="10" Padding="14,10">
+                                            <TextBlock x:Name="GhostGreetingText" Foreground="{DynamicResource PrimaryTextBrush}"
+                                                       MaxWidth="240" TextWrapping="Wrap"/>
+                                        </Border>
+                                    </Popup>
                                 </Canvas>
                             </StackPanel>
                             <Separator Margin="0,4,0,18"/>
-                            <TextBlock Text="离线账号说明" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="18" FontWeight="SemiBold"/>
-                            <TextBlock Text="CIE 使用本地昵称启动，不会进行微软正版登录。只有关闭正版验证的服务器允许离线账号加入；开启正版验证的服务器仍会拒绝。"
+                            <TextBlock Text="账号与登录说明" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="18" FontWeight="SemiBold"/>
+                            <TextBlock Text="主页可选择离线昵称或 LittleSkin 第三方账号。LittleSkin 凭据通过加密连接发送给 LittleSkin，会话仅在本次运行期间保留。启动游戏时会向游戏提供角色与会话，并按需下载已校验的登录组件。该账号适用于接受 LittleSkin 验证的服务器；微软正版服务器需要相应的官方账号和游戏授权。"
                                        Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,8,0,12" TextWrapping="Wrap"/>
                             <TextBlock Margin="0,0,0,14"><Hyperlink NavigateUri="https://wiki.server-federation.top/zh/CIE%E9%9B%86%E5%9B%A2CIE%E7%A4%BE%E5%9B%A2%E5%8E%86%E5%8F%B2" RequestNavigate="WikiLink_RequestNavigate">打开 CIE Wiki</Hyperlink></TextBlock>
                             <TextBlock Text="遇到问题？欢迎加入 QQ 群反馈：928579066" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,18"/>
