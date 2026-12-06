@@ -12,6 +12,8 @@ public sealed record LauncherReleaseNote(string Version, string Notes, string Pu
 
 internal static class LauncherUpdateService
 {
+    private static string PackageName => OperatingSystem.IsMacOS()
+        ? "CIE-macOS-" + (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64") + ".zip" : "CIE-Update.zip";
     private const string GitHubOwner = "CIE-Admin";
     private const string GitHubRepository = "CIE";
     private const string GiteeOwner = "cieadmin";
@@ -198,8 +200,8 @@ internal static class LauncherUpdateService
             var downloadUrl = GetString(asset, "browser_download_url")
                 ?? GetString(asset, "download_url")
                 ?? GetString(asset, "url");
-            if (string.Equals(name, "CIE-Update.zip", StringComparison.OrdinalIgnoreCase)) packageUrl = downloadUrl;
-            if (string.Equals(name, "CIE-Update.zip.sha256", StringComparison.OrdinalIgnoreCase)) checksumUrl = downloadUrl;
+            if (string.Equals(name, PackageName, StringComparison.OrdinalIgnoreCase)) packageUrl = downloadUrl;
+            if (string.Equals(name, PackageName + ".sha256", StringComparison.OrdinalIgnoreCase)) checksumUrl = downloadUrl;
         }
         return (packageUrl, checksumUrl);
     }

@@ -9,7 +9,10 @@ permissions:
   contents: write
 
 jobs:
+  mac:
+    uses: ./.github/workflows/mac.yml
   release:
+    needs: mac
     runs-on: windows-latest
     steps:
       - name: Check out source
@@ -72,12 +75,20 @@ jobs:
           & .\packaging\Build-SingleFileInstaller.ps1
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed: $LASTEXITCODE" }
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: CIE-macOS-*
+          path: dist
+          merge-multiple: true
+
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           make_latest: true
           files: |
+            dist/CIE-macOS-*.zip
+            dist/CIE-macOS-*.zip.sha256
             dist/CIE-Installer.exe
             dist/CIE-Update.zip
             dist/CIE-Update.zip.sha256

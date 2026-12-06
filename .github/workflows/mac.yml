@@ -1,0 +1,34 @@
+name: Build and check CIE for Mac
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Bundle app and open native window
+        env:
+          CIE_TEST_MAC: '1'
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export CIE_RELEASE_VERSION="${GITHUB_REF_NAME#v}"; fi
+          bash packaging/Build-Mac.sh
+          test -s "dist/CIE-macOS-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CIE-macOS-${{ matrix.arch }}
+          path: dist/CIE-macOS-*
