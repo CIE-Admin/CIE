@@ -18,12 +18,36 @@ await probe.WaitForExitAsync();
 if (probe.ExitCode != 0) throw new Exception("Java failed");
 await new GameLaunchService().LaunchAsync(profile, "CIETester", java, null, new(60, true));
 var log = Path.Combine(home, "logs", "latest.log");
+bool probed = false;
 var deadline = DateTime.UtcNow.AddMinutes(3);
 while (DateTime.UtcNow < deadline)
 {
     if (File.Exists(log))
     {
         var content = await File.ReadAllTextAsync(log);
+        if (!probed && content.Contains("Backend library: LWJGL") && Environment.GetEnvironmentVariable("CIE_GL_PROBE") is { } tool)
+        {
+            string classifier = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "natives-macos-arm64.jar" : "natives-macos.jar";
+            var glfwJar = Directory.GetFiles(Path.Combine(home, "libraries", "org", "lwjgl", "lwjgl-glfw"), "*" + classifier, SearchOption.AllDirectories).Single();
+            using var jar = System.IO.Compression.ZipFile.OpenRead(glfwJar);
+            var entry = jar.Entries.First(e => e.Name.StartsWith("libglfw") && e.Name.EndsWith(".dylib"));
+            var glfw = Path.Combine(root,entry.Name);
+            System.IO.Compression.ZipFileExtensions.ExtractToFile(entry, glfw, true);
+            if (glfw != null)
+            {
+                probed = true;
+                var native = new ProcessStartInfo(tool) { UseShellExecute = false };
+                native.ArgumentList.Add(glfw);
+                using var check = Process.Start(native)!;
+                await check.WaitForExitAsync();
+                if (check.ExitCode == 77 && content.Contains("Loading Minecraft " + game) && content.Contains("Setting user: CIETester"))
+                {
+                    Console.WriteLine("::notice::Minecraft, Fabric and LWJGL initialized. This runner cannot create a core-profile OpenGL window; in-game rendering requires a graphics-capable Mac.");
+                    return;
+                }
+                if (check.ExitCode != 0) throw new Exception("Native GLFW diagnostic failed");
+            }
+        }
         if (content.Contains("block-atlas") || content.Contains("textures/atlas/blocks.png"))
         {
             Console.WriteLine($"Minecraft {game} + Fabric {loader} rendered with {GamePlatform.RuntimeKey(false)}.");

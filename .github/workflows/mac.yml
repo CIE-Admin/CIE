@@ -29,7 +29,9 @@ jobs:
           bash packaging/Build-Mac.sh
           test -s "dist/CIE-macOS-${{ matrix.arch }}.zip"
       - name: Exercise Java, Fabric and game launch on macOS
-        run: dotnet run --project Mac/Checks/CIE.Mac.Checks.csproj -c Release
+        run: |
+          clang Mac/Checks/probe-glfw.c -o "$RUNNER_TEMP/cie-probe-glfw"
+          CIE_GL_PROBE="$RUNNER_TEMP/cie-probe-glfw" dotnet run --project Mac/Checks/CIE.Mac.Checks.csproj -c Release
       - uses: actions/upload-artifact@v4
         with:
           name: CIE-macOS-${{ matrix.arch }}
