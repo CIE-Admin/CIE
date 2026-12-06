@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <CieLauncherVersion>1.1.0</CieLauncherVersion>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Mac/**;dist/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

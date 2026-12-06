@@ -10,7 +10,11 @@ using System.Text;
 using System.Text.Json;
 using System.Globalization;
 using System.Text.Json.Serialization;
+#if WINDOWS
 using System.Windows.Media.Imaging;
+#else
+using BitmapSource = Avalonia.Media.Imaging.Bitmap;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -517,7 +521,7 @@ public sealed class GameLaunchService
             foreach (var lib in libs.EnumerateArray())
             {
                 if (!Allowed(lib) || !TryObjectProperty(lib, "downloads", out var d) || !TryObjectProperty(d, "classifiers", out var classifiers)
-                    || !TryObjectProperty(lib, "natives", out var natives) || !TryObjectProperty(natives, "windows", out var pattern)) continue;
+                    || !TryObjectProperty(lib, "natives", out var natives) || !TryObjectProperty(natives, GamePlatform.Os, out var pattern)) continue;
                 var key = pattern.GetString()!.Replace("${arch}", Environment.Is64BitProcess ? "64" : "32");
                 if (!TryObjectProperty(classifiers, key, out var native) || !TryObjectProperty(native, "path", out var path)) continue;
                 var archivePath = Path.Combine(baseDir, "libraries", path.GetString()!.Replace('/', Path.DirectorySeparatorChar));
@@ -527,7 +531,7 @@ public sealed class GameLaunchService
                 {
                     if (entry.FullName.StartsWith("META-INF/", StringComparison.OrdinalIgnoreCase)) continue;
                     var destination = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
-                    if (!destination.StartsWith(safeRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("原生库包含越界文件路径。");
+                    if (!destination.StartsWith(safeRoot, GamePlatform.Paths)) throw new InvalidDataException("原生库包含越界文件路径。");
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     if (!entry.FullName.EndsWith('/')) entry.ExtractToFile(destination, true);
                 }
@@ -541,7 +545,7 @@ public sealed class GameLaunchService
         var allow = false;
         foreach (var rule in rules.EnumerateArray())
         {
-            if (TryObjectProperty(rule, "os", out var os) && TryObjectProperty(os, "name", out var name) && name.GetString() != "windows") continue;
+            if (TryObjectProperty(rule, "os", out var os) && TryObjectProperty(os, "name", out var name) && name.GetString() != GamePlatform.Os) continue;
             var processArch = RuntimeInformation.ProcessArchitecture switch
             {
                 Architecture.X64 => "x86_64", Architecture.X86 => "x86", Architecture.Arm64 => "aarch64", _ => "x86_64"

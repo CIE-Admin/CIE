@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>CIE.Mac</AssemblyName>
+    <Version>$(CieLauncherVersion)</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AvaloniaTelemetryEnabled>false</AvaloniaTelemetryEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../LittleSkinService.cs;../DownloadSource.cs;../MinecraftVersionService.cs" />
+    <Compile Remove="Checks/**" />
+    <InternalsVisibleTo Include="CIE.Mac.Checks" />
+    <EmbeddedResource Include="../SafetyDeclarationWindow.xaml" LogicalName="CIE.Declaration.xaml" />
+    <AvaloniaResource Include="../Assets/CIE金属.png" Link="Assets/Blue.png"/>
+    <AvaloniaResource Include="../Assets/CIE.png" Link="Assets/CIE.png"/>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23"/>
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23"/>
+    <Compile Include="../GamePlatform.cs;../JavaRuntimeFinder.cs;../GameLaunchService.cs;../MinecraftInstaller*.cs;../MainWindow.Library.cs;../DiagnosticLogger.cs;../LauncherUpdateService.cs" />
+  </ItemGroup>
+</Project>

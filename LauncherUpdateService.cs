@@ -12,6 +12,8 @@ public sealed record LauncherReleaseNote(string Version, string Notes, string Pu
 
 internal static class LauncherUpdateService
 {
+    private static string PackageName => OperatingSystem.IsMacOS()
+        ? "CIE-macOS-" + (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64") + ".zip" : "CIE-Update.zip";
     private const string GitHubOwner = "CIE-Admin";
     private const string GitHubRepository = "CIE";
     private const string GiteeOwner = "cieadmin";
@@ -114,7 +116,7 @@ internal static class LauncherUpdateService
 
         if (releases.Count == 0)
         {
-            if (errors.Count > 0) throw new AggregateException("无法连接 CIE 更新源（Gitee 与 GitHub 均失败）。", errors);
+            if (errors.Count == 2) throw new AggregateException("无法连接 CIE 更新源（Gitee 与 GitHub 均失败）。", errors);
             return null;
         }
 
@@ -135,7 +137,7 @@ internal static class LauncherUpdateService
         var root = json.RootElement;
         if (IsDraftOrPrerelease(root)) return null;
         var tag = GetString(root, "tag_name");
-        if (string.IsNullOrWhiteSpace(tag) || !TryGetVersion(tag, out var version)) return null;
+        if (string.IsNullOrWhiteSpace(tag) || !TryGetVersion(tag, out var version) || Normalize(version) <= Normalize(CurrentVersion)) return null;
         var (packageUrl, checksumUrl) = ReadAssetUrls(root);
         if (string.IsNullOrWhiteSpace(packageUrl) || string.IsNullOrWhiteSpace(checksumUrl))
             throw new InvalidDataException("GitHub Release 缺少启动器更新包或 SHA-256 校验文件。");
@@ -151,7 +153,7 @@ internal static class LauncherUpdateService
         var root = json.RootElement;
         if (IsDraftOrPrerelease(root)) return null;
         var tag = GetString(root, "tag_name");
-        if (string.IsNullOrWhiteSpace(tag) || !TryGetVersion(tag, out var version)) return null;
+        if (string.IsNullOrWhiteSpace(tag) || !TryGetVersion(tag, out var version) || Normalize(version) <= Normalize(CurrentVersion)) return null;
 
         var (packageUrl, checksumUrl) = ReadAssetUrls(root);
         if (string.IsNullOrWhiteSpace(packageUrl) || string.IsNullOrWhiteSpace(checksumUrl))
@@ -198,8 +200,8 @@ internal static class LauncherUpdateService
             var downloadUrl = GetString(asset, "browser_download_url")
                 ?? GetString(asset, "download_url")
                 ?? GetString(asset, "url");
-            if (string.Equals(name, "CIE-Update.zip", StringComparison.OrdinalIgnoreCase)) packageUrl = downloadUrl;
-            if (string.Equals(name, "CIE-Update.zip.sha256", StringComparison.OrdinalIgnoreCase)) checksumUrl = downloadUrl;
+            if (string.Equals(name, PackageName, StringComparison.OrdinalIgnoreCase)) packageUrl = downloadUrl;
+            if (string.Equals(name, PackageName + ".sha256", StringComparison.OrdinalIgnoreCase)) checksumUrl = downloadUrl;
         }
         return (packageUrl, checksumUrl);
     }
