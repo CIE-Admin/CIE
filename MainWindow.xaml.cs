@@ -1022,6 +1022,11 @@ public partial class MainWindow : Window
     private string GetModsDirectory()
     {
         var profile = SelectedModsInstance ?? SelectedInstance ?? _catalog.FindByGameVersion(GetSelectedInstanceId());
+        return GetModsDirectory(profile);
+    }
+
+    private string GetModsDirectory(InstanceProfile? profile)
+    {
         if (profile?.Imported == true && profile.UsePclFiles)
         {
             var versionMods = Path.Combine(Path.GetDirectoryName(profile.VersionJsonPath)!, "mods");

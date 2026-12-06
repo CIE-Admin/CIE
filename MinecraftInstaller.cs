@@ -46,19 +46,7 @@ internal sealed partial class MinecraftInstaller
             throw new InvalidDataException($"版本 {versionId} 没有客户端文件下载地址。");
         downloads.Add(new(client.Url, Path.Combine(versionDirectory, id + ".jar"), client.Sha1));
         var nativeJars = new List<string>();
-        foreach (var library in metadata.Libraries)
-        {
-            if (!IsAllowed(library)) continue;
-            if (library.Downloads?.Artifact is { Url.Length: > 0 } artifact)
-                downloads.Add(new(artifact.Url, SafeCombine(librariesDirectory, artifact.Path ?? CoordinatePath(library.Name)), artifact.Sha1));
-            var classifierKey = GetNativeClassifier(library);
-            if (classifierKey is not null && library.Downloads?.Classifiers?.TryGetValue(classifierKey, out var native) == true)
-            {
-                var nativePath = SafeCombine(librariesDirectory, native.Path ?? CoordinatePath(library.Name));
-                downloads.Add(new(native.Url, nativePath, native.Sha1));
-                nativeJars.Add(nativePath);
-            }
-        }
+        CollectLibraries(metadata, librariesDirectory, downloads, nativeJars);
 
         if (metadata.AssetIndex is { Url.Length: > 0 } assetIndex)
             downloads.Add(new(assetIndex.Url, Path.Combine(instance, "assets", "indexes", SafeName(assetIndex.Id) + ".json"), assetIndex.Sha1));
@@ -89,6 +77,39 @@ internal sealed partial class MinecraftInstaller
         await File.WriteAllTextAsync(Path.Combine(instance, "installed.txt"), $"{id}\nJava runtime: {component}\nLoader: {loader} {loaderVersion}\n");
         progress.Report(new($"Minecraft {id}（{loader} {loaderVersion}）安装完成，已匹配所需 Java。", 100));
         return loaderVersion;
+    }
+
+    private static void CollectLibraries(VersionDetails metadata, string librariesDirectory, List<DownloadTask> downloads, List<string> nativeJars)
+    {
+        foreach (var library in metadata.Libraries)
+        {
+            if (!IsAllowed(library)) continue;
+            if (library.Downloads?.Artifact is { Url.Length: > 0 } artifact)
+                downloads.Add(new(artifact.Url, SafeCombine(librariesDirectory, artifact.Path ?? CoordinatePath(library.Name)), artifact.Sha1));
+            var classifierKey = GetNativeClassifier(library);
+            if (classifierKey is not null && library.Downloads?.Classifiers?.TryGetValue(classifierKey, out var native) == true)
+            {
+                var nativePath = SafeCombine(librariesDirectory, native.Path ?? CoordinatePath(library.Name));
+                downloads.Add(new(native.Url, nativePath, native.Sha1));
+                nativeJars.Add(nativePath);
+            }
+        }
+    }
+
+    internal async Task PrepareImportedMacLibrariesAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
+    {
+        // A Windows/PCL import typically has the game JARs and saves, but lacks the macOS libraries.
+        var current = profile.VersionJsonPath;
+        var downloads = new List<DownloadTask>();
+        for (int depth = 0; depth < 8 && File.Exists(current); depth++)
+        {
+            var metadata = await ReadJsonAsync<VersionDetails>(current);
+            CollectLibraries(metadata, Path.Combine(profile.BaseDirectory, "libraries"), downloads, []);
+            if (string.IsNullOrEmpty(metadata.InheritsFrom)) break;
+            var parent = SafeName(metadata.InheritsFrom);
+            current = Path.Combine(profile.BaseDirectory, "versions", parent, parent + ".json");
+        }
+        await DownloadManyAsync(downloads.Where(d => !File.Exists(d.Path)).ToList(), "补全导入版本的 Mac 运行库", 0, 50, progress);
     }
 
     public async Task<string> EnsureJavaRuntimeAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
@@ -452,7 +473,7 @@ internal sealed partial class MinecraftInstaller
     }
 
     private sealed record DownloadTask(string Url, string Path, string? Sha1);
-    private sealed class VersionDetails { public string Id { get; set; } = ""; public VersionDownloads? Downloads { get; set; } public List<Library> Libraries { get; set; } = []; public AssetIndexInfo? AssetIndex { get; set; } public JavaVersion? JavaVersion { get; set; } }
+    private sealed class VersionDetails { public string? InheritsFrom { get; set; } public string Id { get; set; } = ""; public VersionDownloads? Downloads { get; set; } public List<Library> Libraries { get; set; } = []; public AssetIndexInfo? AssetIndex { get; set; } public JavaVersion? JavaVersion { get; set; } }
     private sealed class VersionDownloads { public Artifact? Client { get; set; } }
     private sealed class Artifact { public string Url { get; set; } = ""; public string? Sha1 { get; set; } public string? Path { get; set; } }
     private sealed class AssetIndexInfo { public string Id { get; set; } = ""; public string Url { get; set; } = ""; public string? Sha1 { get; set; } }

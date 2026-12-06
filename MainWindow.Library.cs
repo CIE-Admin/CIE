@@ -394,7 +394,7 @@ public partial class MainWindow
         var file = version.Files.FirstOrDefault(f => f.Primary) ?? version.Files.FirstOrDefault(f => f.FileName.EndsWith(".jar", StringComparison.OrdinalIgnoreCase));
         if (file is null || string.IsNullOrWhiteSpace(file.Url))
             throw new InvalidDataException($"Modrinth 版本 {version.VersionNumber} 没有可安装的 JAR 文件。");
-        await DownloadModrinthJarAsync(file, Path.Combine(GameLaunchService.GetLaunchDirectory(profile), "mods"));
+        await DownloadModrinthJarAsync(file, GetModsDirectory(profile));
         return count + 1;
     }
 

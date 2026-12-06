@@ -16,7 +16,7 @@ internal static class MacBundleUpdate
 
         string stage;
         try { stage = Directory.CreateDirectory(Path.Combine(bundle.Parent.FullName, ".cie-update-" + Guid.NewGuid().ToString("N"))).FullName; }
-        catch (Exception e) when(e is UnauthorizedAccessException or IOException) { return false; }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException) { return false; }
         var next = Path.Combine(stage, "new.app");
         if (await Execute("/usr/bin/ditto", replacement, next) != 0) return false;
         // All paths are passed as individual arguments. Keep the previous bundle until relaunch succeeds.
@@ -36,25 +36,25 @@ internal static class MacBundleUpdate
             fi
             """;
         var start = new ProcessStartInfo("/bin/bash") { UseShellExecute = false, WorkingDirectory = stage };
-        foreach(var arg in new[]{"-c",script,"cie-update",Environment.ProcessId.ToString(),bundle.FullName,stage}) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "-c", script, "cie-update", Environment.ProcessId.ToString(), bundle.FullName, stage }) start.ArgumentList.Add(arg);
         using var helper = Process.Start(start);
         return helper != null;
     }
 
-    private static async Task<bool> IsCieBundle(string path)
+    internal static async Task<bool> IsCieBundle(string path)
     {
-        var file=Path.Combine(path,"Contents","Info.plist");
-        if(!File.Exists(file)) return false;
-        var lookup=new ProcessStartInfo("/usr/bin/plutil"){UseShellExecute=false,RedirectStandardOutput=true};
-        foreach(var arg in new[]{"-extract","CFBundleIdentifier","raw","-o","-",file}) lookup.ArgumentList.Add(arg);
-        using var p=Process.Start(lookup)!;
-        string id=(await p.StandardOutput.ReadToEndAsync()).Trim();await p.WaitForExitAsync();
-        return p.ExitCode==0 && id=="org.cie-community.launcher";
+        var file = Path.Combine(path, "Contents", "Info.plist");
+        if (!File.Exists(file)) return false;
+        var lookup = new ProcessStartInfo("/usr/bin/plutil") { UseShellExecute = false, RedirectStandardOutput = true };
+        foreach (var arg in new[] { "-extract", "CFBundleIdentifier", "raw", "-o", "-", file }) lookup.ArgumentList.Add(arg);
+        using var p = Process.Start(lookup)!;
+        string id = (await p.StandardOutput.ReadToEndAsync()).Trim(); await p.WaitForExitAsync();
+        return p.ExitCode == 0 && id == "org.cie-community.launcher";
     }
-    private static async Task<int> Execute(string file,params string[] args)
+    private static async Task<int> Execute(string file, params string[] args)
     {
-        var start=new ProcessStartInfo(file){UseShellExecute=false};
-        foreach(var a in args)start.ArgumentList.Add(a);
-        using var p=Process.Start(start)!;await p.WaitForExitAsync();return p.ExitCode;
+        var start = new ProcessStartInfo(file) { UseShellExecute = false };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        using var p = Process.Start(start)!; await p.WaitForExitAsync(); return p.ExitCode;
     }
 }
