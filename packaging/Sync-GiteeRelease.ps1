@@ -13,6 +13,8 @@ if ([string]::IsNullOrWhiteSpace($token)) {
 }
 
 $assetNames = @('CIE-Installer.exe', 'CIE-Update.zip', 'CIE-Update.zip.sha256')
+# Older releases have only Windows assets.
+$assetNames += @(Get-ChildItem -LiteralPath $AssetDirectory -File | Where-Object { $_.Name -match '^CIE-macOS-(arm64|x64)\.zip(\.sha256)?$' } | ForEach-Object Name)
 $assetPaths = foreach ($name in $assetNames) {
     $path = Join-Path $AssetDirectory $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required release asset is missing: $path" }

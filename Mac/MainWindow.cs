@@ -72,6 +72,7 @@ public partial class MainWindow : Window
             {
                 try
                 {
+                    await Task.Delay(250); // Allow the native event loop to start before closing the test window.
                     foreach(var name in new[]{"主页","已安装版本","模组管理","皮肤衣柜","设置","故障排查","版本管理"})
                     {Show(name);if(page.Children.Count==0) throw new InvalidOperationException(name);}
                     Close();

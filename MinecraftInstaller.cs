@@ -268,7 +268,7 @@ internal sealed partial class MinecraftInstaller
                 }
             }
         }
-        if (!File.Exists(javaPath)) throw new InvalidDataException("Java 运行时缺少 bin\\java.exe 文件。");
+        if (!File.Exists(javaPath)) throw new InvalidDataException($"Java 运行时缺少 {javaPath}。");
         await File.WriteAllTextAsync(marker, component);
         return javaPath;
     }
@@ -279,7 +279,7 @@ internal sealed partial class MinecraftInstaller
         while (true)
         {
             try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 && wait.Elapsed < TimeSpan.FromMinutes(15))
+            catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 33 or 35 && wait.Elapsed < TimeSpan.FromMinutes(15))
             { await Task.Delay(500); }
         }
     }

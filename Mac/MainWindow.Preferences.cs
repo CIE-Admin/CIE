@@ -89,13 +89,14 @@ public partial class MainWindow
     {
         var update=await LauncherUpdateService.CheckAsync();
         if(update==null){if(manual)GameStatusText.Text="已是最新版本。";return;}
-        if(!await Dialog("发现 CIE "+update.Version, new ScrollViewer{MaxHeight=340,Content=Label(update.ReleaseNotes)},"下载 Mac 更新"))return;
+        if(!await Dialog("发现 CIE "+update.Version, new ScrollViewer{MaxHeight=340,Content=Label(update.ReleaseNotes)},"更新并重启"))return;
         var (zip,_)=await LauncherUpdateService.DownloadAndVerifyAsync(update);
         var folder=Directory.CreateDirectory(Path.Combine(DataDir,"updates","mac-"+Guid.NewGuid().ToString("N"))).FullName;
         var info=new ProcessStartInfo("/usr/bin/ditto"){UseShellExecute=false};
         foreach(var a in new[]{"-x","-k",zip,folder})info.ArgumentList.Add(a);
         using var process=Process.Start(info)!;await process.WaitForExitAsync();
         if(process.ExitCode!=0||!Directory.Exists(Path.Combine(folder,"CIE Launcher.app")))throw new InvalidDataException("Mac 更新包解压失败。");
+        if(await MacBundleUpdate.RestartWithUpdateAsync(Path.Combine(folder,"CIE Launcher.app"))){Close();return;}
         await OpenFolder(folder);GameStatusText.Text="更新已校验并解压。请退出 CIE，将新应用拖入「应用程序」并点「替换」。";
     }
 

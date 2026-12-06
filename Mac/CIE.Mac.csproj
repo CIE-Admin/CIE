@@ -10,6 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../LittleSkinService.cs;../DownloadSource.cs;../MinecraftVersionService.cs" />
+    <Compile Remove="Checks/**" />
+    <InternalsVisibleTo Include="CIE.Mac.Checks" />
     <EmbeddedResource Include="../SafetyDeclarationWindow.xaml" LogicalName="CIE.Declaration.xaml" />
     <AvaloniaResource Include="../Assets/CIE金属.png" Link="Assets/Blue.png"/>
     <AvaloniaResource Include="../Assets/CIE.png" Link="Assets/CIE.png"/>
