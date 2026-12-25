@@ -1,10 +1,18 @@
 name: Sync an existing release to Gitee
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      GITEE_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
-        description: GitHub release tag to mirror, for example v1.0.12
+        description: 已发布的 GitHub 版本号，例如 v1.2.0
         required: true
         type: string
 
@@ -13,30 +21,35 @@ permissions:
 
 jobs:
   sync:
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    concurrency:
+      group: gitee-mirror-${{ inputs.tag }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - name: Check out source and tags
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Download GitHub release files
-        shell: pwsh
+      - name: Download published packages and release notes
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:GITEE_TOKEN)) {
-            throw 'Add GITEE_TOKEN in repository Settings > Secrets and variables > Actions before running this workflow.'
-          }
-          $directory = Join-Path $env:GITHUB_WORKSPACE 'dist'
-          New-Item -ItemType Directory -Path $directory -Force | Out-Null
-          gh release download "$env:RELEASE_TAG" --repo CIE-Admin/CIE --dir $directory
-          if ($LASTEXITCODE -ne 0) { throw "Could not download GitHub release $env:RELEASE_TAG." }
-          $notesLines = @(gh release view "$env:RELEASE_TAG" --repo CIE-Admin/CIE --json body --jq .body)
-          if ($LASTEXITCODE -ne 0) { throw "Could not read release notes for $env:RELEASE_TAG." }
-          $notes = $notesLines -join [Environment]::NewLine
-          & .\packaging\Sync-GiteeRelease.ps1 -Tag $env:RELEASE_TAG -AssetDirectory $directory -ReleaseNotes $notes
-          if ($LASTEXITCODE -ne 0) { throw "Gitee mirror failed for $env:RELEASE_TAG." }
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Use a release tag like v1.2.0"; exit 1; }
+          gh release download "$RELEASE_TAG" --repo CIE-Admin/CIE --dir dist \
+            --pattern 'CIE-Update.zip*' --pattern 'CIE-macOS-*.zip*' --pattern 'CIE-Linux-*.tar.gz*'
+          gh release view "$RELEASE_TAG" --repo CIE-Admin/CIE --json body --jq .body > "$RUNNER_TEMP/notes.txt"
+
+      - name: Mirror source and missing attachments
+        shell: pwsh
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          $notes = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'notes.txt') -Raw
+          & ./packaging/Sync-GiteeRelease.ps1 -Tag $env:RELEASE_TAG -AssetDirectory 'dist' -ReleaseNotes $notes
