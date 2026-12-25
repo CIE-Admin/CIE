@@ -104,7 +104,9 @@ public sealed class InstanceCatalog
     {
         var versionsRoot = Path.Combine(path, "versions");
         if (!Directory.Exists(versionsRoot)) throw new InvalidDataException("请选 PCL2 的 .minecraft 文件夹（里面应有 versions 文件夹）。");
-        var sourceKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToLowerInvariant())))[..8].ToLowerInvariant();
+        var sourcePath = Path.GetFullPath(path);
+        if (!OperatingSystem.IsLinux()) sourcePath = sourcePath.ToLowerInvariant();
+        var sourceKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sourcePath)))[..8].ToLowerInvariant();
         var result = new List<InstanceProfile>();
         foreach (var folder in Directory.EnumerateDirectories(versionsRoot))
         {
@@ -277,6 +279,7 @@ public sealed class GameLaunchService
             ["${auth_uuid}"] = uuid, ["${auth_access_token}"] = token, ["${clientid}"] = "0", ["${auth_xuid}"] = "0",
             ["${auth_session}"] = $"token:{token}:{uuid}", ["${user_type}"] = userType, ["${version_type}"] = "release", ["${user_properties}"] = "{}", ["${classpath}"] = classpath,
             ["${library_directory}"] = Path.Combine(profile.BaseDirectory, "libraries"), ["${natives_directory}"] = natives,
+            ["${classpath_separator}"] = Path.PathSeparator.ToString(),
             ["${launcher_name}"] = "CIE", ["${launcher_version}"] = "0.1.0", ["${resolution_width}"] = "1280",
             ["${resolution_height}"] = "720", ["${primary_jar}"] = clientJar
         };
@@ -399,6 +402,9 @@ public sealed class GameLaunchService
         if (string.IsNullOrWhiteSpace(component)) component = InferJavaComponent(profile.GameVersion);
         var expectedMajor = hasJava && TryObjectProperty(java, "majorVersion", out var majorValue) ? majorValue.GetInt32()
             : component switch { "jre-legacy" => 8, "java-runtime-alpha" => 16, "java-runtime-delta" => 21, _ => 17 };
+        if (!OperatingSystem.IsWindows())
+            return JavaRuntimeFinder.Find(profile.GameDirectory, component, expectedMajor, GamePlatform.NeedsIntel(profile.GameVersion))
+                ?? throw new FileNotFoundException($"未找到兼容的 Java {expectedMajor}，请重新检查运行库。");
         if (profile.Imported && profile.UsePclFiles)
             return FindPclJava(profile, component) ?? FindSystemJava(expectedMajor)
                 ?? Path.Combine(profile.BaseDirectory, "runtime", component, "bin", "java.exe");

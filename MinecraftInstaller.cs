@@ -96,9 +96,9 @@ internal sealed partial class MinecraftInstaller
         }
     }
 
-    internal async Task PrepareImportedMacLibrariesAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
+    internal async Task PrepareImportedLibrariesAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
     {
-        // A Windows/PCL import typically has the game JARs and saves, but lacks the macOS libraries.
+        // Imported instances can lack the native libraries for the current desktop.
         var current = profile.VersionJsonPath;
         var downloads = new List<DownloadTask>();
         for (int depth = 0; depth < 8 && File.Exists(current); depth++)
@@ -109,7 +109,7 @@ internal sealed partial class MinecraftInstaller
             var parent = SafeName(metadata.InheritsFrom);
             current = Path.Combine(profile.BaseDirectory, "versions", parent, parent + ".json");
         }
-        await DownloadManyAsync(downloads.Where(d => !File.Exists(d.Path)).ToList(), "补全导入版本的 Mac 运行库", 0, 50, progress);
+        await DownloadManyAsync(downloads.Where(d => !File.Exists(d.Path)).ToList(), "补全导入版本的本机运行库", 0, 50, progress);
     }
 
     public async Task<string> EnsureJavaRuntimeAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
@@ -230,7 +230,7 @@ internal sealed partial class MinecraftInstaller
         using var installLock = await LockRuntimeAsync(Path.Combine(runtimeDirectory, ".install-lock"));
         var javaPath = GamePlatform.Java(GamePlatform.Home(runtimeDirectory));
         var marker = Path.Combine(runtimeDirectory, ".complete");
-        if (File.Exists(marker) && File.Exists(javaPath) && JavaRuntimeFinder.HasVm(GamePlatform.Home(runtimeDirectory))
+        if (File.Exists(marker) && JavaRuntimeFinder.IsRunnable(javaPath) && JavaRuntimeFinder.HasVm(GamePlatform.Home(runtimeDirectory))
             && await File.ReadAllTextAsync(marker) == component) return javaPath;
         progress.Report(new("获取 Java 运行时清单…", 85));
         using var response = await DownloadSource.GetSuccessfulResponseAsync(Client, RuntimeIndexUrl);
@@ -273,7 +273,7 @@ internal sealed partial class MinecraftInstaller
                 runtimeDownloads.Add(new(raw.Url, destination, raw.Sha1));
         }
         await DownloadManyAsync(runtimeDownloads, $"安装独立 Java（{component}）", 86, 98, progress);
-        if (OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsWindows())
         {
             foreach (var (relative, file) in files)
             {

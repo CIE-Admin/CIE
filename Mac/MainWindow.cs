@@ -15,7 +15,7 @@ namespace CIE;
 public partial class MainWindow : Window
 {
     private static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CIE");
-    private static readonly string ConfigPath = Path.Combine(DataDir, "mac-settings.json");
+    private static readonly string ConfigPath = Path.Combine(DataDir, OperatingSystem.IsLinux() ? "linux-settings.json" : "mac-settings.json");
     private readonly InstanceCatalog _catalog = new();
     private readonly MinecraftInstaller _installer = new();
     private readonly GameLaunchService _game = new();
@@ -144,7 +144,7 @@ public partial class MainWindow : Window
             prefs.Player = name; prefs.Names.Remove(name); prefs.Names.Insert(0, name); Save();
         }
         GameStatusText.Text = "正在检查游戏所需的 Java…";
-        if (p.Imported) await _installer.PrepareImportedMacLibrariesAsync(p, Progress());
+        if (p.Imported) await _installer.PrepareImportedLibrariesAsync(p, Progress());
         var java = await _installer.EnsureJavaRuntimeAsync(p, Progress());
         await _game.LaunchAsync(p, name, java, account, new(prefs.Fps, prefs.Optimize));
         p.LastPlayed = DateTime.Now; _catalog.Save(_instances); GameStatusText.Text = $"已启动 {p.DisplayName}。";

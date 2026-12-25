@@ -1,8 +1,16 @@
 using CIE;
 using System.Diagnostics;
 
-if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException();
-var root = Directory.CreateTempSubdirectory("cie-mac-check-").FullName;
+if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+var root = Directory.CreateTempSubdirectory("cie-desktop-check-").FullName;
+if (OperatingSystem.IsLinux())
+{
+    var executable = Path.Combine(root, "CIE-Launcher");
+    await LinuxLauncher.ExtractAsync(Path.Combine("dist", LauncherUpdateService.PackageName), executable);
+    using var ui = Process.Start(new ProcessStartInfo(executable, "--check-ui") { UseShellExecute = false })!;
+    await ui.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(90));
+    if (ui.ExitCode != 0) throw new Exception("Linux update package could not open its window.");
+}
 const string game = "1.21.1";
 var metadata = (await new MinecraftVersionService().GetManifestAsync()).Versions.Single(v => v.Id == game);
 var installer = new MinecraftInstaller();
@@ -13,6 +21,12 @@ var id = $"fabric-loader-{loader}-{game}";
 var profile = new InstanceProfile { Id = "test", BaseDirectory = home, GameDirectory = home,
     GameVersion = game, Loader = "Fabric", VersionJsonPath = Path.Combine(home, "versions", id, id+".json") };
 var java = await installer.EnsureJavaRuntimeAsync(profile, progress);
+if (OperatingSystem.IsLinux())
+{
+    var cached = JavaRuntimeFinder.Find(home, "java-runtime-delta", 21);
+    if (cached != java || !Directory.EnumerateFiles(Path.Combine(home, "libraries"), "*-natives-linux.jar", SearchOption.AllDirectories).Any())
+        throw new Exception("Linux Java reuse or native library selection failed.");
+}
 using var probe = Process.Start(new ProcessStartInfo(java, "-version") { UseShellExecute = false })!;
 await probe.WaitForExitAsync();
 if (probe.ExitCode != 0) throw new Exception("Java failed");

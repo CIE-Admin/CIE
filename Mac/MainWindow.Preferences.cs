@@ -97,6 +97,16 @@ public partial class MainWindow
         if (update == null) { if (manual) GameStatusText.Text = "已是最新版本。"; return; }
         if (!await Dialog("发现 CIE " + update.Version, new ScrollViewer { MaxHeight = 340, Content = Label(update.ReleaseNotes) }, "更新并重启")) return;
         var (zip, _) = await LauncherUpdateService.DownloadAndVerifyAsync(update);
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                await LinuxLauncher.InstallUpdateAsync(zip);
+                Close();
+            }
+            finally { File.Delete(zip); }
+            return;
+        }
         var folder = Directory.CreateDirectory(Path.Combine(DataDir, "updates", "mac-" + Guid.NewGuid().ToString("N"))).FullName;
         var info = new ProcessStartInfo("/usr/bin/ditto") { UseShellExecute = false };
         foreach (var a in new[] { "-x", "-k", zip, folder }) info.ArgumentList.Add(a);

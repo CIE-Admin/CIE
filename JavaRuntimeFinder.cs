@@ -13,7 +13,7 @@ internal static class JavaRuntimeFinder
     };
 
     internal static string Cache(string instance, string component, bool intel = false) =>
-        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(instance))!, ".cie-java", OperatingSystem.IsMacOS() ? GamePlatform.RuntimeKey(intel) : RuntimeInformation.ProcessArchitecture.ToString(), component);
+        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(instance))!, ".cie-java", OperatingSystem.IsWindows() ? RuntimeInformation.ProcessArchitecture.ToString() : GamePlatform.RuntimeKey(intel), component);
 
     internal static string? Find(string instance, string component, int major, bool intel = false)
     {
@@ -34,7 +34,19 @@ internal static class JavaRuntimeFinder
                 foreach (var directory in InstalledAt(p.BaseDirectory)) yield return GamePlatform.Home(directory);
             if (Environment.GetEnvironmentVariable("JAVA_HOME") is { Length: > 0 } home) yield return home;
             foreach (var bin in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            {
+                if (OperatingSystem.IsLinux() && Path.IsPathFullyQualified(bin) && File.Exists(Path.Combine(bin, "java")))
+                {
+                    var target = ResolveJavaHome(bin);
+                    if (target != null) yield return target;
+                }
                 if (Path.IsPathFullyQualified(bin) && Path.GetDirectoryName(bin) is string parent) yield return parent;
+            }
+            if (OperatingSystem.IsLinux())
+            {
+                foreach (var directory in Children("/usr/lib/jvm")) yield return directory;
+                yield break;
+            }
             if (OperatingSystem.IsMacOS())
             {
                 foreach (var bundle in Children("/Library/Java/JavaVirtualMachines")) yield return Path.Combine(bundle, "Contents", "Home");
@@ -44,10 +56,10 @@ internal static class JavaRuntimeFinder
             foreach (var vendor in new[] { "Java", "Eclipse Adoptium", "Microsoft", "Zulu" })
                 foreach (var directory in Children(Path.Combine(programs, vendor))) yield return directory;
         }
-        foreach (var root in Candidates().Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var root in Candidates().Distinct(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase))
         {
             var java = GamePlatform.Java(root);
-            if (!File.Exists(java)) continue;
+            if (!IsRunnable(java)) continue;
             try
             {
                 if (!HasVm(root)) continue;
@@ -68,9 +80,33 @@ internal static class JavaRuntimeFinder
         return null;
     }
 
-    internal static bool HasVm(string root) =>
-        new[] { "lib/server/libjvm.dylib", "jre/lib/server/libjvm.dylib", "bin/server/jvm.dll", "bin/client/jvm.dll", "jre/bin/server/jvm.dll", "jre/bin/client/jvm.dll" }
-            .Any(relative => File.Exists(Path.Combine(root, relative)));
+    private static string? ResolveJavaHome(string bin)
+    {
+        try { return (File.ResolveLinkTarget(Path.Combine(bin, "java"), true) as FileInfo)?.Directory?.Parent?.FullName; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    internal static bool IsRunnable(string java)
+    {
+        if (!File.Exists(java)) return false;
+        if (!OperatingSystem.IsLinux()) return true;
+        try
+        {
+            const UnixFileMode execute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+            return (File.GetUnixFileMode(java) & execute) != 0;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    internal static bool HasVm(string root)
+    {
+        string[] paths = OperatingSystem.IsLinux()
+            ? ["lib/server/libjvm.so", "lib/amd64/server/libjvm.so", "jre/lib/amd64/server/libjvm.so"]
+            : ["lib/server/libjvm.dylib", "jre/lib/server/libjvm.dylib", "bin/server/jvm.dll", "bin/client/jvm.dll", "jre/bin/server/jvm.dll", "jre/bin/client/jvm.dll"];
+        return paths.Any(relative => File.Exists(Path.Combine(root, relative)));
+    }
 
     private static string[] Children(string directory)
     {
