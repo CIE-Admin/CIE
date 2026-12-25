@@ -12,8 +12,17 @@ public sealed record LauncherReleaseNote(string Version, string Notes, string Pu
 
 internal static class LauncherUpdateService
 {
-    private static string PackageName => OperatingSystem.IsMacOS()
-        ? "CIE-macOS-" + (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64") + ".zip" : "CIE-Update.zip";
+    internal static string PackageName
+    {
+        get
+        {
+            if (OperatingSystem.IsLinux()) return "CIE-Linux-x64.tar.gz";
+            if (OperatingSystem.IsMacOS())
+                return System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64
+                    ? "CIE-macOS-arm64.zip" : "CIE-macOS-x64.zip";
+            return "CIE-Update.zip";
+        }
+    }
     private const string GitHubOwner = "CIE-Admin";
     private const string GitHubRepository = "CIE";
     private const string GiteeOwner = "cieadmin";
@@ -226,7 +235,7 @@ internal static class LauncherUpdateService
     public static async Task<(string PackagePath, string Sha256)> DownloadAndVerifyAsync(LauncherUpdate update, CancellationToken cancellationToken = default)
     {
         var client = GetClient(update.Source);
-        var packagePath = Path.Combine(Path.GetTempPath(), $"CIE-Update-{update.Version}-{Guid.NewGuid():N}.zip");
+        var packagePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}-{PackageName}");
         var checksumText = await client.GetStringAsync(update.ChecksumUrl, cancellationToken);
         var expectedHash = checksumText.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         if (expectedHash is null || expectedHash.Length != 64 || !expectedHash.All(Uri.IsHexDigit))
