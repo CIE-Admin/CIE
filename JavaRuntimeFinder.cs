@@ -66,6 +66,7 @@ internal static class JavaRuntimeFinder
                 var release = File.ReadAllText(Path.Combine(root, "release"));
                 var version = Regex.Match(release, "(?m)^JAVA_VERSION=\"(?:1\\.)?(\\d+)");
                 var arch = Regex.Match(release, "(?m)^OS_ARCH=\"([^\"]+)").Groups[1].Value;
+                if (OperatingSystem.IsLinux() && arch.Length == 0) arch = ReadLinuxArchitecture(java);
                 bool matches = (intel ? Architecture.X64 : RuntimeInformation.ProcessArchitecture) switch
                 {
                     Architecture.X64 => arch is "amd64" or "x86_64" or "x64",
@@ -78,6 +79,22 @@ internal static class JavaRuntimeFinder
             catch (UnauthorizedAccessException) { }
         }
         return null;
+    }
+
+    // Mojang's stripped Linux runtimes omit OS_ARCH from the release file.
+    private static string ReadLinuxArchitecture(string java)
+    {
+        using var stream = File.OpenRead(java);
+        Span<byte> header = stackalloc byte[20];
+        stream.ReadExactly(header);
+        if (!header[..4].SequenceEqual("\u007fELF"u8) || header[5] != 1) return "";
+        return (header[4], System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(header[18..])) switch
+        {
+            (2, 62) => "x86_64",
+            (2, 183) => "aarch64",
+            (1, 3) => "x86",
+            _ => ""
+        };
     }
 
     private static string? ResolveJavaHome(string bin)
