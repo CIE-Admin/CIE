@@ -23,7 +23,7 @@ internal sealed partial class MinecraftInstaller
     private static readonly HttpClient InstallerClient = new() { Timeout = TimeSpan.FromMinutes(10) };
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> DownloadPathLocks = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task<string> InstallAsync(string versionId, string metadataUrl, IProgress<InstallProgress> progress, string loader = "原版", string? instanceKey = null, string? requestedLoaderVersion = null, string? installRoot = null)
+    public async Task<string> InstallAsync(string versionId, string metadataUrl, IProgress<InstallProgress> progress, string loader = "原版", string? instanceKey = null, string? requestedLoaderVersion = null, string? installRoot = null, CancellationToken cancellationToken = default)
     {
         progress.Report(new("读取版本信息…", 1));
         using var metadataResponse = await DownloadSource.GetSuccessfulResponseAsync(Client, metadataUrl);
@@ -66,7 +66,7 @@ internal sealed partial class MinecraftInstaller
 
         var component = metadata.JavaVersion?.Component;
         if (string.IsNullOrWhiteSpace(component)) component = InferRuntime(id);
-        var javaPath = await InstallRuntimeAsync(instance, component, metadata.JavaVersion?.MajorVersion, progress, GamePlatform.NeedsIntel(id));
+        var javaPath = await InstallRuntimeAsync(instance, component, metadata.JavaVersion?.MajorVersion, progress, GamePlatform.NeedsIntel(id), cancellationToken);
         var loaderVersion = "";
         if (fabric != null)
         {
@@ -96,7 +96,7 @@ internal sealed partial class MinecraftInstaller
         }
     }
 
-    internal async Task PrepareImportedLibrariesAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
+    internal async Task PrepareImportedLibrariesAsync(InstanceProfile profile, IProgress<InstallProgress> progress, CancellationToken cancellationToken = default)
     {
         // Imported instances can lack the native libraries for the current desktop.
         var current = profile.VersionJsonPath;
@@ -109,10 +109,10 @@ internal sealed partial class MinecraftInstaller
             var parent = SafeName(metadata.InheritsFrom);
             current = Path.Combine(profile.BaseDirectory, "versions", parent, parent + ".json");
         }
-        await DownloadManyAsync(downloads.Where(d => !File.Exists(d.Path)).ToList(), "补全导入版本的本机运行库", 0, 50, progress);
+        await DownloadManyAsync(downloads.Where(d => !File.Exists(d.Path)).ToList(), "补全导入版本的本机运行库", 0, 50, progress, cancellationToken);
     }
 
-    public async Task<string> EnsureJavaRuntimeAsync(InstanceProfile profile, IProgress<InstallProgress> progress)
+    public async Task<string> EnsureJavaRuntimeAsync(InstanceProfile profile, IProgress<InstallProgress> progress, CancellationToken cancellationToken = default)
     {
         string? component = null;
         int? major = null;
@@ -133,7 +133,7 @@ internal sealed partial class MinecraftInstaller
             path = Path.Combine(profile.BaseDirectory, "versions", parentId, parentId + ".json");
         }
         component ??= InferRuntime(profile.GameVersion);
-        return await InstallRuntimeAsync(profile.GameDirectory, component, major, progress, GamePlatform.NeedsIntel(profile.GameVersion));
+        return await InstallRuntimeAsync(profile.GameDirectory, component, major, progress, GamePlatform.NeedsIntel(profile.GameVersion), cancellationToken);
     }
 
 
@@ -220,21 +220,25 @@ internal sealed partial class MinecraftInstaller
         }
     }
 
-    private static async Task<string> InstallRuntimeAsync(string instance, string component, int? major, IProgress<InstallProgress> progress, bool intel)
+    private static async Task<string> InstallRuntimeAsync(string instance, string component, int? major, IProgress<InstallProgress> progress, bool intel, CancellationToken ct)
     {
         SafeName(component);
         var runtimeDirectory = JavaRuntimeFinder.Cache(instance, component, intel);
-        var existing = JavaRuntimeFinder.Find(instance, component, major ?? JavaRuntimeFinder.Major(component), intel);
+        var existing = await Task.Run(() => JavaRuntimeFinder.Find(instance, component, major ?? JavaRuntimeFinder.Major(component), intel), ct);
         if (existing != null) { progress.Report(new($"使用已有 Java：{existing}", 96)); return existing; }
+        return await DownloadRuntimeAsync(runtimeDirectory, component, progress, intel, ct);
+    }
+
+    internal static async Task<string> DownloadRuntimeAsync(string runtimeDirectory, string component, IProgress<InstallProgress> progress, bool intel, CancellationToken ct)
+    {
         Directory.CreateDirectory(runtimeDirectory);
-        using var installLock = await LockRuntimeAsync(Path.Combine(runtimeDirectory, ".install-lock"));
+        using var installLock = await LockRuntimeAsync(Path.Combine(runtimeDirectory, ".install-lock"), progress, ct);
         var javaPath = GamePlatform.Java(GamePlatform.Home(runtimeDirectory));
         var marker = Path.Combine(runtimeDirectory, ".complete");
         if (File.Exists(marker) && JavaRuntimeFinder.IsRunnable(javaPath) && JavaRuntimeFinder.HasVm(GamePlatform.Home(runtimeDirectory))
             && await File.ReadAllTextAsync(marker) == component) return javaPath;
         progress.Report(new("获取 Java 运行时清单…", 85));
-        using var response = await DownloadSource.GetSuccessfulResponseAsync(Client, RuntimeIndexUrl);
-        using var runtimeIndex = await System.Text.Json.JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        using var runtimeIndex = await RuntimeJsonAsync<System.Text.Json.JsonDocument>(RuntimeIndexUrl, progress, ct);
         var platformKey = GamePlatform.RuntimeKey(intel);
         if (runtimeIndex.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
             || !runtimeIndex.RootElement.TryGetProperty(platformKey, out var platform)
@@ -262,7 +266,7 @@ internal sealed partial class MinecraftInstaller
             || manifestUrl.ValueKind != System.Text.Json.JsonValueKind.String)
             throw new InvalidDataException($"Mojang 没有提供 {platformKey} 的 {component} Java 下载清单。");
 
-        var runtime = await GetJsonAsync<RuntimeManifest>(manifestUrl.GetString()!);
+        var runtime = await RuntimeJsonAsync<RuntimeManifest>(manifestUrl.GetString()!, progress, ct);
         var files = runtime.Files ?? [];
         var runtimeDownloads = new List<DownloadTask>();
         foreach (var (relative, file) in files)
@@ -272,7 +276,8 @@ internal sealed partial class MinecraftInstaller
             if (file.Type == "file" && file.Downloads?.Raw is { Url.Length: > 0 } raw)
                 runtimeDownloads.Add(new(raw.Url, destination, raw.Sha1));
         }
-        await DownloadManyAsync(runtimeDownloads, $"安装独立 Java（{component}）", 86, 98, progress);
+        await DownloadManyAsync(runtimeDownloads, $"安装 Java（{component}）", 86, 98, progress, ct, true);
+        ct.ThrowIfCancellationRequested();
         if (!OperatingSystem.IsWindows())
         {
             foreach (var (relative, file) in files)
@@ -289,100 +294,141 @@ internal sealed partial class MinecraftInstaller
                 }
             }
         }
-        if (!File.Exists(javaPath)) throw new InvalidDataException($"Java 运行时缺少 {javaPath}。");
+        if (!JavaRuntimeFinder.IsRunnable(javaPath) || !JavaRuntimeFinder.HasVm(GamePlatform.Home(runtimeDirectory)))
+            throw new InvalidDataException($"Java 运行库不完整或无法执行，请检查安装位置的执行权限。{javaPath}");
         await File.WriteAllTextAsync(marker, component);
         return javaPath;
     }
 
-    private static async Task<FileStream> LockRuntimeAsync(string path)
+    private static async Task<FileStream> LockRuntimeAsync(string path, IProgress<InstallProgress> progress, CancellationToken ct)
     {
         var wait = Stopwatch.StartNew();
         while (true)
         {
+            ct.ThrowIfCancellationRequested();
             try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 33 or 35 && wait.Elapsed < TimeSpan.FromMinutes(15))
-            { await Task.Delay(500); }
+            {
+                progress.Report(new($"另一个安装任务正在准备 Java，已等待 {(int)wait.Elapsed.TotalSeconds} 秒。", 85));
+                await Task.Delay(1000, ct);
+            }
         }
     }
 
-    private static async Task DownloadManyAsync(List<DownloadTask> tasks, string phase, int start, int end, IProgress<InstallProgress> progress)
+    private static async Task<T> RuntimeJsonAsync<T>(string url, IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        Exception? last = null;
+        foreach (var candidate in DownloadSource.GetCandidates(url, allowFallback: true))
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(25));
+            progress.Report(new($"正在获取 Java 清单 · {new Uri(candidate).Host}", 85));
+            try
+            {
+                using var response = await Client.GetAsync(candidate, timeout.Token);
+                response.EnsureSuccessStatusCode();
+                var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+                return System.Text.Json.JsonSerializer.Deserialize<T>(bytes, JsonOptions)
+                    ?? throw new InvalidDataException("Java 清单为空。");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException or InvalidDataException)
+            {
+                ct.ThrowIfCancellationRequested();
+                last = ex;
+            }
+        }
+        throw new IOException("获取 Java 清单失败，请检查网络后重试。", last);
+    }
+
+    private static async Task DownloadManyAsync(List<DownloadTask> tasks, string phase, int start, int end,
+        IProgress<InstallProgress> progress, CancellationToken ct = default, bool runtime = false)
     {
         if (tasks.Count == 0) { progress.Report(new(phase, end)); return; }
         var completed = 0;
-        using var semaphore = new SemaphoreSlim(16);
-        await Task.WhenAll(tasks.Select(async task =>
+        var options = new ParallelOptions { MaxDegreeOfParallelism = runtime ? 6 : 16, CancellationToken = ct };
+        await Parallel.ForEachAsync(tasks, options, async (task, token) =>
         {
-            await semaphore.WaitAsync();
-            try
+            void Report(string detail)
             {
-                if (!File.Exists(task.Path) || !await VerifySha1Async(task.Path, task.Sha1))
-                    await DownloadOneAsync(task);
-                var n = Interlocked.Increment(ref completed);
-                progress.Report(new($"{phase}（{n}/{tasks.Count}）", start + (int)((end - start) * (double)n / tasks.Count)));
+                var n = Volatile.Read(ref completed);
+                progress.Report(new($"{phase}（{n}/{tasks.Count}）{detail}", start + (end - start) * n / tasks.Count));
             }
-            finally { semaphore.Release(); }
-        }));
+            await DownloadOneAsync(task, token, runtime ? Report : null);
+            Interlocked.Increment(ref completed);
+            Report("");
+        });
     }
 
-    private static async Task DownloadOneAsync(DownloadTask task)
+    private static async Task DownloadOneAsync(DownloadTask task, CancellationToken ct = default, Action<string>? report = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(task.Path)!);
         var pathLock = DownloadPathLocks.GetOrAdd(Path.GetFullPath(task.Path), static _ => new SemaphoreSlim(1, 1));
-        await pathLock.WaitAsync();
+        await pathLock.WaitAsync(ct);
         var temp = task.Path + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
             if (File.Exists(task.Path) && await VerifySha1Async(task.Path, task.Sha1)) return;
-
-            var bmclUrl = DownloadSource.RewriteForBmclApi(task.Url);
-            var candidates = (DownloadSource.Mode == "bmclapi"
-                    ? new[] { bmclUrl, task.Url }
-                    : new[] { task.Url, bmclUrl })
-                .Where(candidate => !string.IsNullOrWhiteSpace(candidate))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
             var failures = new List<string>();
-
-            foreach (var candidate in candidates)
+            var candidates = DownloadSource.GetCandidates(task.Url, allowFallback: true);
+            for (var attempt = 1; attempt <= 2; attempt++)
             {
-                for (var attempt = 1; attempt <= 2; attempt++)
+                foreach (var candidate in candidates)
                 {
+                    ct.ThrowIfCancellationRequested();
+                    var file = Path.GetFileName(task.Path);
                     try
                     {
-                        if (File.Exists(temp)) File.Delete(temp);
-                        using var response = await Client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead);
+                        if (failures.Count != 0) report?.Invoke($"重试 {file} · {new Uri(candidate).Host}");
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                        using var response = await Client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                         response.EnsureSuccessStatusCode();
-                        var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? candidate;
                         await using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-                            await response.Content.CopyToAsync(output);
-
+                        {
+                            await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+                            var size = response.Content.Headers.ContentLength;
+                            var timer = Stopwatch.StartNew();
+                            var buffer = new byte[81920];
+                            while (true)
+                            {
+                                // ResponseHeadersRead leaves the body outside HttpClient.Timeout.
+                                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                                var count = await input.ReadAsync(buffer, timeout.Token);
+                                if (count == 0) break;
+                                await output.WriteAsync(buffer.AsMemory(0, count), ct);
+                                if (report != null && timer.ElapsedMilliseconds >= 500)
+                                {
+                                    var total = size.HasValue ? $" / {size.Value / 1048576d:F1}" : "";
+                                    report($"{file} · {output.Position / 1048576d:F1}{total} MB");
+                                    timer.Restart();
+                                }
+                            }
+                        }
                         if (!string.IsNullOrWhiteSpace(task.Sha1))
                         {
                             await using var check = File.OpenRead(temp);
-                            var actualHash = Convert.ToHexString(await System.Security.Cryptography.SHA1.HashDataAsync(check));
-                            if (!actualHash.Equals(task.Sha1, StringComparison.OrdinalIgnoreCase))
-                                throw new InvalidDataException($"SHA-1 校验不匹配（期望 {task.Sha1}，实际 {actualHash}；地址 {finalUrl}）。");
+                            var actual = Convert.ToHexString(await System.Security.Cryptography.SHA1.HashDataAsync(check, ct));
+                            if (!actual.Equals(task.Sha1, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException($"SHA-1 校验不匹配（期望 {task.Sha1}，实际 {actual}，地址 {response.RequestMessage?.RequestUri}）。");
                         }
-
                         File.Move(temp, task.Path, true);
                         return;
                     }
-                    catch (Exception ex) when (ex is HttpRequestException or InvalidDataException or IOException)
+                    catch (Exception ex) when (ex is HttpRequestException or InvalidDataException or IOException or OperationCanceledException)
                     {
-                        failures.Add($"来源 {candidate}（第 {attempt} 次）：{ex.Message}");
-                        try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { }
+                        ct.ThrowIfCancellationRequested();
+                        var detail = ex is OperationCanceledException ? "30 秒内未收到数据" : ex.Message;
+                        failures.Add($"来源 {candidate}（第 {attempt} 次）：{detail}");
                     }
                 }
             }
-
-            throw new InvalidDataException(
-                $"文件下载失败或校验不一致：{task.Path}。期望 SHA-1：{task.Sha1 ?? "未提供"}。已尝试所选来源与备用来源并各重试一次。{Environment.NewLine}{string.Join(Environment.NewLine, failures)}");
+            throw new InvalidDataException($"文件下载失败：{task.Path}。{Environment.NewLine}{string.Join(Environment.NewLine, failures)}");
         }
         finally
         {
-            try { if (File.Exists(temp)) File.Delete(temp); }
-            catch (IOException) { /* A failed cleanup must not hide the original download error. */ }
-            pathLock.Release();
+            try { File.Delete(temp); }
+            catch (IOException) { }
+            finally { pathLock.Release(); }
         }
     }
 
@@ -392,13 +438,6 @@ internal sealed partial class MinecraftInstaller
         await using var stream = File.OpenRead(path);
         var hash = await System.Security.Cryptography.SHA1.HashDataAsync(stream);
         return Convert.ToHexString(hash).Equals(expected, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static async Task<T> GetJsonAsync<T>(string url)
-    {
-        using var response = await DownloadSource.GetSuccessfulResponseAsync(Client, url);
-        return await System.Text.Json.JsonSerializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync(), JsonOptions)
-            ?? throw new InvalidDataException("Mojang 返回了空数据。");
     }
 
     private static async Task<T> ReadJsonAsync<T>(string path)

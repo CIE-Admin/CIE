@@ -251,6 +251,15 @@ public sealed class GameLaunchService
 
     internal async Task LaunchAsync(InstanceProfile profile, string name, string? preparedJava, LittleSkinLogin? session, GamePerformanceSettings? performance, CancellationToken cancellationToken = default)
     {
+        if (session != null) await LittleSkinService.ValidateAsync(session, cancellationToken);
+        using var process = await StartProcessAsync(profile, name, preparedJava, session, performance, cancellationToken);
+    }
+
+    internal async Task<Process> StartProcessAsync(InstanceProfile profile, string name, string? preparedJava,
+        LittleSkinLogin? session, GamePerformanceSettings? performance, CancellationToken cancellationToken,
+        Action<string>? output = null, IProgress<string>? progress = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(profile.VersionJsonPath)) throw new FileNotFoundException("找不到此版本的启动配置。", profile.VersionJsonPath);
         var id = Path.GetFileNameWithoutExtension(profile.VersionJsonPath);
         var documents = new List<JsonDocument>();
@@ -289,8 +298,13 @@ public sealed class GameLaunchService
         SetArg(game, "--userType", userType); SetArg(game, "--versionType", "release");
         if (session != null)
         {
-            await LittleSkinService.ValidateAsync(session, cancellationToken);
-            var agent = await LittleSkinService.GetAgentAsync(cancellationToken);
+            progress?.Report("正在检查 LittleSkin 登录组件…");
+            var agent = await LittleSkinService.GetAgentAsync(cancellationToken, progress);
+            if (OperatingSystem.IsLinux())
+            {
+                progress?.Report("正在获取 LittleSkin 认证配置…");
+                jvm.Insert(0, await LittleSkinService.GetMetadataAsync(cancellationToken));
+            }
             jvm.Insert(0, $"-javaagent:{agent}={LittleSkinService.Server}");
         }
         if (!jvm.Contains("-cp") && !jvm.Contains("-classpath")) { jvm.Add("-cp"); jvm.Add(classpath); }
@@ -305,7 +319,28 @@ public sealed class GameLaunchService
         if (!File.Exists(launchJava)) launchJava = java;
         var start = new ProcessStartInfo(launchJava) { WorkingDirectory = GetLaunchDirectory(profile), UseShellExecute = false };
         foreach (var arg in jvm.Concat([mainClass]).Concat(game)) start.ArgumentList.Add(arg);
-        _ = Process.Start(start) ?? throw new InvalidOperationException("无法启动 Minecraft 进程。");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (output == null) return Process.Start(start) ?? throw new InvalidOperationException("无法启动 Minecraft 进程。");
+        start.RedirectStandardOutput = start.RedirectStandardError = true;
+        var process = new Process { StartInfo = start };
+        void ReadLine(object sender, DataReceivedEventArgs args)
+        {
+            if (args.Data is { Length: > 0 } line) output(line);
+        }
+        process.OutputDataReceived += ReadLine;
+        process.ErrorDataReceived += ReadLine;
+        try
+        {
+            if (!process.Start()) throw new InvalidOperationException("无法启动 Minecraft 进程。");
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            return process;
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
         }
         finally { foreach (var document in documents) document.Dispose(); }
     }

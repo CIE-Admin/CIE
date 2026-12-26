@@ -26,27 +26,126 @@ public partial class MainWindow
         var field = new TextBox { Text = initial, MaxLength = 64 };
         return await Dialog(title, field) && !string.IsNullOrWhiteSpace(field.Text) ? field.Text.Trim() : null;
     }
+    private readonly LittleSkinSessionStore sessions = new(DataDir);
+    private bool rememberSession;
+
+    private void RestoreSession()
+    {
+        try
+        {
+            account = sessions.Load();
+            rememberSession = account != null;
+        }
+        catch (Exception ex) { GameStatusText.Text = "无法恢复 LittleSkin 登录，请重新登录。" + ex.Message; }
+    }
+
     private async Task Login()
     {
         if (account != null)
         {
-            var old = account; account = null; Show("主页"); await LittleSkinService.InvalidateAsync(old); return;
+            var old = account;
+            sessions.Clear();
+            account = null;
+            rememberSession = false;
+            Show("主页");
+            GameStatusText.Text = "已清除本机登录，正在通知 LittleSkin…";
+            try
+            {
+                await LittleSkinService.InvalidateAsync(old);
+                GameStatusText.Text = "已退出 LittleSkin。";
+            }
+            catch (Exception) { GameStatusText.Text = "已清除本机登录。暂时无法连接 LittleSkin 注销远端会话。"; }
+            return;
         }
-        var user = new TextBox { Watermark = "LittleSkin 邮箱或角色名" };
-        var pass = new TextBox { Watermark = "LittleSkin 密码", PasswordChar = '●' };
-        var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(user); panel.Children.Add(pass);
-        panel.Children.Add(Label("使用 LittleSkin 账号加入接受该认证的服务器。密码只发送到 LittleSkin，会话仅保留在本次运行。"));
-        if (!await Dialog("LittleSkin 登录", panel, "登录")) return;
-        LittleSkinLogin login;
-        try { login = await LittleSkinService.AuthenticateAsync(user.Text?.Trim() ?? "", pass.Text ?? "", default); }
-        finally { pass.Text = ""; }
-        if (login.SelectedProfile == null)
+
+        var window = new Window
         {
-            var roles = new ComboBox { ItemsSource = login.AvailableProfiles, SelectedIndex = 0, DisplayMemberBinding = new Avalonia.Data.Binding("Name") };
-            if (!await Dialog("选择角色", roles) || roles.SelectedItem is not LittleSkinProfile role) { await LittleSkinService.InvalidateAsync(login); return; }
-            login = await LittleSkinService.SelectProfileAsync(login, role, default);
+            Title = "LittleSkin 登录", Width = 465, SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, CanResize = false
+        };
+        var user = new TextBox { Watermark = "邮箱或角色名" };
+        var pass = new TextBox { Watermark = "密码", PasswordChar = '●' };
+        var reveal = new CheckBox { Content = "显示密码" };
+        reveal.IsCheckedChanged += (_, _) => pass.RevealPassword = reveal.IsChecked == true;
+        var remember = new CheckBox { Content = "保持登录", IsChecked = true };
+        var roles = new ComboBox { IsVisible = false, DisplayMemberBinding = new Avalonia.Data.Binding("Name") };
+        var submit = new Button { Content = "登录", IsDefault = true };
+        var cancel = new Button { Content = "取消", IsCancel = true };
+        var feedback = Label("");
+        var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12 };
+        panel.Children.Add(Label("LittleSkin 账号"));
+        panel.Children.Add(user);
+        panel.Children.Add(pass);
+        panel.Children.Add(roles);
+        panel.Children.Add(Row(reveal, remember));
+        panel.Children.Add(Label("保持登录会在本机保存仅当前系统用户可读的会话凭据。退出时清除。密码只用于本次验证。"));
+        panel.Children.Add(feedback);
+        panel.Children.Add(Row(submit, cancel));
+        window.Content = panel;
+        using var closed = new CancellationTokenSource();
+        var ct = closed.Token;
+        window.Closed += (_, _) => { closed.Cancel(); pass.Text = ""; };
+        cancel.Click += (_, _) => window.Close();
+        LittleSkinLogin? pending = null;
+        submit.Click += async (_, _) =>
+        {
+            if (!submit.IsEnabled) return;
+            if (pending == null && (string.IsNullOrWhiteSpace(user.Text) || string.IsNullOrEmpty(pass.Text)))
+            {
+                feedback.Text = "请输入账号和密码。";
+                return;
+            }
+            submit.IsEnabled = user.IsEnabled = pass.IsEnabled = roles.IsEnabled = false;
+            feedback.Text = "正在验证 LittleSkin 账号…";
+            try
+            {
+                if (pending == null)
+                {
+                    pending = await LittleSkinService.AuthenticateAsync(user.Text!.Trim(), pass.Text!, ct);
+                    ct.ThrowIfCancellationRequested();
+                    pass.Text = "";
+                    if (pending.SelectedProfile == null)
+                    {
+                        user.IsVisible = pass.IsVisible = reveal.IsVisible = false;
+                        roles.ItemsSource = pending.AvailableProfiles;
+                        roles.SelectedIndex = 0;
+                        roles.IsVisible = true;
+                        feedback.Text = "请选择要使用的游戏角色。";
+                        submit.Content = "使用此角色";
+                        return;
+                    }
+                }
+                else if (roles.SelectedItem is LittleSkinProfile role)
+                {
+                    pending = await LittleSkinService.SelectProfileAsync(pending, role, ct);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (pending.SelectedProfile != null) window.Close(pending);
+            }
+            catch (OperationCanceledException) { feedback.Text = "连接超时，请检查网络后重试。"; }
+            catch (Exception ex) { feedback.Text = ex.Message; }
+            finally
+            {
+                submit.IsEnabled = user.IsEnabled = pass.IsEnabled = roles.IsEnabled = true;
+                if (!ct.IsCancellationRequested && pending == null) pass.Focus();
+            }
+        };
+        var login = await window.ShowDialog<LittleSkinLogin?>(this);
+        if (login == null) return;
+        account = login;
+        rememberSession = remember.IsChecked == true;
+        Show("主页");
+        try
+        {
+            if (rememberSession) sessions.Save(login);
+            else sessions.Clear();
+            GameStatusText.Text = "已登录 LittleSkin · " + login.SelectedProfile!.Name;
         }
-        account = login; Show("主页");
+        catch (Exception ex)
+        {
+            rememberSession = false;
+            GameStatusText.Text = "已登录，但无法保存会话。" + ex.Message;
+        }
     }
 
     private static string IconFile(string key)

@@ -15,8 +15,17 @@ const string game = "1.21.1";
 var metadata = (await new MinecraftVersionService().GetManifestAsync()).Versions.Single(v => v.Id == game);
 var installer = new MinecraftInstaller();
 var progress = new Progress<InstallProgress>();
-var loader = await installer.InstallAsync(game, metadata.Url, progress, "Fabric", "check", "0.16.10", root);
 var home = Path.Combine(root, "check");
+if (OperatingSystem.IsLinux())
+{
+    var cache = JavaRuntimeFinder.Cache(home, "java-runtime-delta");
+    var downloaded = await MinecraftInstaller.DownloadRuntimeAsync(cache, "java-runtime-delta", progress, false, default);
+    if (JavaRuntimeFinder.Find(home, "java-runtime-delta", 21) != downloaded)
+        throw new Exception("Downloaded Java 21 was not reusable.");
+    Console.WriteLine("Downloaded Mojang Java 21 and found it again in the private cache.");
+    await CheckLinuxLoginAsync(root, downloaded);
+}
+var loader = await installer.InstallAsync(game, metadata.Url, progress, "Fabric", "check", "0.16.10", root);
 var id = $"fabric-loader-{loader}-{game}";
 var profile = new InstanceProfile { Id = "test", BaseDirectory = home, GameDirectory = home,
     GameVersion = game, Loader = "Fabric", VersionJsonPath = Path.Combine(home, "versions", id, id+".json") };
@@ -30,12 +39,15 @@ if (OperatingSystem.IsLinux())
 using var probe = Process.Start(new ProcessStartInfo(java, "-version") { UseShellExecute = false })!;
 await probe.WaitForExitAsync();
 if (probe.ExitCode != 0) throw new Exception("Java failed");
-await new GameLaunchService().LaunchAsync(profile, "CIETester", java, null, new(60, true));
+var monitor = new GameStartupMonitor(null);
+using var client = await new GameLaunchService().StartProcessAsync(profile, "CIETester", java, null, new(60, true), default, monitor.Observe);
 var log = Path.Combine(home, "logs", "latest.log");
 bool probed = false;
 var deadline = DateTime.UtcNow.AddMinutes(3);
 while (DateTime.UtcNow < deadline)
 {
+    if (client.HasExited)
+        throw new Exception($"Minecraft exited early ({client.ExitCode}). {monitor.Details()}");
     if (File.Exists(log))
     {
         var content = await File.ReadAllTextAsync(log);
@@ -62,7 +74,7 @@ while (DateTime.UtcNow < deadline)
                 if (check.ExitCode != 0) throw new Exception("Native GLFW diagnostic failed");
             }
         }
-        if (content.Contains("block-atlas") || content.Contains("textures/atlas/blocks.png"))
+        if (monitor.Ready && (content.Contains("block-atlas") || content.Contains("textures/atlas/blocks.png")))
         {
             Console.WriteLine($"Minecraft {game} + Fabric {loader} rendered with {GamePlatform.RuntimeKey(false)}.");
             return;
@@ -72,3 +84,32 @@ while (DateTime.UtcNow < deadline)
 }
 if (File.Exists(log)) Console.Error.WriteLine(string.Join('\n', File.ReadLines(log).TakeLast(25)));
 throw new Exception("Minecraft did not initialize the texture atlas within three minutes.");
+
+static async Task CheckLinuxLoginAsync(string root, string java)
+{
+    var store = new LittleSkinSessionStore(root);
+    var login = new LittleSkinLogin
+    {
+        AccessToken = Guid.NewGuid().ToString("N"), ClientToken = Guid.NewGuid().ToString("N"),
+        SelectedProfile = new LittleSkinProfile(Guid.NewGuid().ToString("N"), "Test")
+    };
+    store.Save(login);
+    if (new LittleSkinSessionStore(root).Load()?.AccessToken != login.AccessToken)
+        throw new Exception("Session could not be restored.");
+    store.Clear();
+    if (store.Load() != null) throw new Exception("Session still present after logout.");
+    var monitor = new GameStartupMonitor(login);
+    monitor.Observe("Backend library: LWJGL " + login.AccessToken);
+    if (monitor.Ready || monitor.Details().Contains(login.AccessToken)) throw new Exception("Startup status or redaction failed.");
+    Console.WriteLine("Checked private session storage, logout, and diagnostic redaction.");
+
+    var jar = await LittleSkinService.GetAgentAsync(default);
+    var start = new ProcessStartInfo(java) { UseShellExecute = false };
+    start.ArgumentList.Add(await LittleSkinService.GetMetadataAsync(default));
+    start.ArgumentList.Add($"-javaagent:{jar}={LittleSkinService.Server}");
+    start.ArgumentList.Add("-version");
+    using var agent = Process.Start(start)!;
+    await agent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(35));
+    if (agent.ExitCode != 0) throw new Exception("LittleSkin Java agent startup failed.");
+    Console.WriteLine("Initialized authlib-injector with LittleSkin public metadata.");
+}
