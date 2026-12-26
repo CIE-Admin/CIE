@@ -9,7 +9,7 @@ internal static class JavaRuntimeFinder
     internal static int Major(string component) => component switch
     {
         "jre-legacy" => 8, "java-runtime-alpha" => 16, "java-runtime-beta" or "java-runtime-gamma" or "java-runtime-gamma-snapshot" => 17,
-        "java-runtime-delta" => 21, _ => 0
+        "java-runtime-delta" => 21, "java-runtime-epsilon" => 25, _ => 0
     };
 
     internal static string Cache(string instance, string component, bool intel = false) =>

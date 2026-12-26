@@ -12,11 +12,12 @@ public static class DownloadSource
         set => Volatile.Write(ref _mode, value is "bmclapi" or "tuna" ? value : "official");
     }
 
-    public static IReadOnlyList<string> GetCandidates(string url)
+    public static IReadOnlyList<string> GetCandidates(string url, bool allowFallback = false)
     {
-        if (Mode != "bmclapi") return [url];
+        if (Mode != "bmclapi" && !allowFallback) return [url];
         var mirrored = RewriteForBmclApi(url);
-        return mirrored.Equals(url, StringComparison.OrdinalIgnoreCase) ? [url] : [mirrored, url];
+        if (mirrored.Equals(url, StringComparison.OrdinalIgnoreCase)) return [url];
+        return Mode == "bmclapi" ? [mirrored, url] : [url, mirrored];
     }
 
     public static async Task<HttpResponseMessage> GetSuccessfulResponseAsync(
@@ -57,14 +58,14 @@ public static class DownloadSource
         var path = uri.AbsolutePath;
         var basePath = host switch
         {
-            "piston-meta.mojang.com" or "launchermeta.mojang.com" or "launcher.mojang.com" => "",
+            "piston-meta.mojang.com" or "piston-data.mojang.com" or "launchermeta.mojang.com" or "launcher.mojang.com" => "",
             "resources.download.minecraft.net" => "/assets",
             "libraries.minecraft.net" or "maven.minecraftforge.net" or "maven.fabricmc.net" => "/maven",
             "files.minecraftforge.net" => "/maven",
             "meta.fabricmc.net" => "/fabric-meta",
             _ => ""
         };
-        if (basePath.Length == 0 && host is not ("piston-meta.mojang.com" or "launchermeta.mojang.com" or "launcher.mojang.com"))
+        if (basePath.Length == 0 && host is not ("piston-meta.mojang.com" or "piston-data.mojang.com" or "launchermeta.mojang.com" or "launcher.mojang.com"))
             return url;
         if (host == "resources.download.minecraft.net") path = "/assets" + path;
         else if (basePath == "/assets") path = "/assets" + path;

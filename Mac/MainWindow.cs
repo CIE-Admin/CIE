@@ -55,7 +55,12 @@ public partial class MainWindow : Window
             nav.Children.Add(ActionButton(name, () => { Show(name); return Task.CompletedTask; }));
         nav.Children.Add(Label("Version " + LauncherUpdateService.CurrentVersion.ToString(3)));
         var panel = new DockPanel();
-        var banner = new Border { Child = GameStatusText, Padding = new Thickness(24, 12), MaxHeight = 100 };
+        var status = new StackPanel { Spacing = 6 };
+        cancelPreparation.Click += (_, _) => preparation?.Cancel();
+        status.Children.Add(cancelPreparation);
+        status.Children.Add(GameStatusText);
+        status.Children.Add(launchStatus);
+        var banner = new Border { Child = status, Padding = new Thickness(24, 12), MaxHeight = 155 };
         DockPanel.SetDock(banner, Dock.Bottom); panel.Children.Add(banner);
         body.Children.Add(heading); body.Children.Add(page);
         panel.Children.Add(new ScrollViewer { Content = body }); layout.Children.Add(panel); Content = layout;
@@ -67,7 +72,11 @@ public partial class MainWindow : Window
             var paths = e.DataTransfer.TryGetFiles()?.Select(f => f.TryGetLocalPath()).OfType<string>().ToArray() ?? [];
             await Run(async () => { if (section == "模组管理") await AddJars(paths); else if (paths.FirstOrDefault(IsPack) is { } pack) await InstallModrinthPackAsync(pack); });
         });
-        LoadInstances(); SetTheme(prefs.Theme); Show("主页");
+        LoadInstances(); SetTheme(prefs.Theme);
+        if (!Environment.GetCommandLineArgs().Contains("--check-ui")) RestoreSession();
+        var sessionWarning = GameStatusText.Text;
+        Show("主页");
+        GameStatusText.Text = sessionWarning;
         Opened += async (_, _) =>
         {
             if (Environment.GetCommandLineArgs().Contains("--check-ui"))
@@ -128,7 +137,9 @@ public partial class MainWindow : Window
             history.SelectionChanged += (_, _) => { if (history.SelectedItem is string name) nickname.Text = name; };
             page.Children.Add(Row(nickname, history, ActionButton("删除历史昵称", () => { if (history.SelectedItem is string name) prefs.Names.Remove(name); Save(); Show("主页"); return Task.CompletedTask; })));
         }
-        page.Children.Add(Row(ActionButton("▶  启动游戏", Launch), ActionButton(account is null ? "LittleSkin 登录" : "退出 LittleSkin", Login)));
+        launchButton = ActionButton("▶  启动游戏", Launch);
+        launchButton.IsEnabled = !startingGame;
+        page.Children.Add(Row(launchButton, ActionButton(account is null ? "LittleSkin 登录" : "退出 LittleSkin", Login)));
         page.Children.Add(ActionButton("导入整合包", PickPack));
         page.Children.Add(Label("可将 .mrpack 或整合包 .zip 拖入此页。"));
         if (prefs.Theme == "紫罗兰") AddPetals();
@@ -143,11 +154,7 @@ public partial class MainWindow : Window
             if (!Regex.IsMatch(name, "^[A-Za-z0-9_]{3,16}$")) throw new InvalidDataException("离线昵称须为 3–16 个英文字母、数字或下划线。");
             prefs.Player = name; prefs.Names.Remove(name); prefs.Names.Insert(0, name); Save();
         }
-        GameStatusText.Text = "正在检查游戏所需的 Java…";
-        if (p.Imported) await _installer.PrepareImportedLibrariesAsync(p, Progress());
-        var java = await _installer.EnsureJavaRuntimeAsync(p, Progress());
-        await _game.LaunchAsync(p, name, java, account, new(prefs.Fps, prefs.Optimize));
-        p.LastPlayed = DateTime.Now; _catalog.Save(_instances); GameStatusText.Text = $"已启动 {p.DisplayName}。";
+        await StartAndTrackGame(p, name);
     }
 
     private async Task RefreshVersionsAsync()
@@ -174,7 +181,25 @@ public partial class MainWindow : Window
         {
             var v = _versions.First(x => x.Id == id);
             var key = method == "原版" ? id : id + "-" + method;
-            var runtime = await _installer.InstallAsync(id, v.Url, Progress(), method, key, installRoot: _installRoot);
+            using var cancel = new CancellationTokenSource();
+            preparation = cancel;
+            string runtime;
+            try
+            {
+                var progress = new Progress<InstallProgress>(state =>
+                {
+                    if (preparation != cancel) return;
+                    GameStatusText.Text = state.Message;
+                    cancelPreparation.IsVisible = state.Message.Contains("Java") && state.Percent < 99;
+                });
+                runtime = await _installer.InstallAsync(id, v.Url, progress, method, key, installRoot: _installRoot, cancellationToken: cancel.Token);
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                GameStatusText.Text = "已取消 Java 下载。重试时会复用已校验的文件。";
+                return;
+            }
+            finally { preparation = null; cancelPreparation.IsVisible = false; }
             var p = _catalog.RegisterLocal(id, method, runtime, key, _installRoot); prefs.Selected = p.Id; Save(); LoadInstances(); Show("主页");
             GameStatusText.Text = "已安装 " + p.DisplayName;
         }

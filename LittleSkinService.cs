@@ -9,6 +9,8 @@ namespace CIE;
 
 internal sealed record LittleSkinProfile(string Id, string Name);
 
+internal sealed class SessionExpiredException() : InvalidOperationException("LittleSkin 登录已过期，请重新登录。");
+
 internal sealed class LittleSkinLogin
 {
     public string AccessToken { get; init; } = "";
@@ -25,6 +27,12 @@ internal static class LittleSkinService
     private static readonly HttpClient Auth = new(new HttpClientHandler { AllowAutoRedirect = false })
         { BaseAddress = new Uri(Server + "/authserver/"), Timeout = TimeSpan.FromSeconds(20) };
     private static readonly HttpClient Downloads = new() { Timeout = TimeSpan.FromSeconds(45) };
+
+    static LittleSkinService()
+    {
+        Auth.DefaultRequestHeaders.UserAgent.ParseAdd("CIE-Launcher/" + LauncherUpdateService.CurrentVersion.ToString(3));
+        Downloads.DefaultRequestHeaders.UserAgent.ParseAdd("CIE-Launcher/" + LauncherUpdateService.CurrentVersion.ToString(3));
+    }
 
     public static async Task<LittleSkinLogin> AuthenticateAsync(string username, string password, CancellationToken ct)
     {
@@ -72,8 +80,39 @@ internal static class LittleSkinService
     {
         using var response = await Auth.PostAsJsonAsync("validate", new { login.AccessToken, login.ClientToken }, ct);
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
-            throw new InvalidOperationException("LittleSkin 会话已过期。请在主页退出后重新登录。");
+            throw new SessionExpiredException();
         response.EnsureSuccessStatusCode();
+    }
+
+    public static async Task<LittleSkinLogin> ResumeAsync(LittleSkinLogin login, CancellationToken ct)
+    {
+        try
+        {
+            await ValidateAsync(login, ct);
+            return login;
+        }
+        catch (SessionExpiredException)
+        {
+            using var response = await Auth.PostAsJsonAsync("refresh", new { login.AccessToken, login.ClientToken }, ct);
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) throw;
+            var refreshed = await ReadLoginAsync(response, login.ClientToken, ct);
+            if (refreshed.SelectedProfile == null || refreshed.SelectedProfile.Id != login.SelectedProfile?.Id)
+                throw new SessionExpiredException();
+            return refreshed;
+        }
+    }
+
+    internal static async Task<string> GetMetadataAsync(CancellationToken ct)
+    {
+        // Let the launcher handle timeouts instead of blocking the JVM during agent initialization.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var bytes = await Auth.GetByteArrayAsync(Server, timeout.Token);
+        using var json = JsonDocument.Parse(bytes);
+        if (bytes.Length > 65536 || json.RootElement.ValueKind != JsonValueKind.Object ||
+            !json.RootElement.TryGetProperty("meta", out _))
+            throw new InvalidDataException("LittleSkin 认证服务返回的配置无效。");
+        return "-Dauthlibinjector.yggdrasil.prefetched=" + Convert.ToBase64String(bytes);
     }
 
     public static async Task InvalidateAsync(LittleSkinLogin login)
@@ -82,7 +121,7 @@ internal static class LittleSkinService
         response.EnsureSuccessStatusCode();
     }
 
-    public static async Task<string> GetAgentAsync(CancellationToken ct)
+    public static async Task<string> GetAgentAsync(CancellationToken ct, IProgress<string>? progress = null)
     {
         var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CIE", "auth");
         Directory.CreateDirectory(directory);
@@ -91,19 +130,31 @@ internal static class LittleSkinService
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
-            const string url = "https://authlib-injector.yushi.moe/artifact/56/" + AgentFile;
-            using var response = await Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-            response.EnsureSuccessStatusCode();
-            await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                await response.Content.CopyToAsync(output, ct);
-            if (!await HasExpectedHashAsync(temp, ct))
-                throw new InvalidDataException("外置登录组件校验失败。请检查下载连接后重试。");
-            try { File.Move(temp, path, true); }
-            catch (IOException) when (File.Exists(path))
+            const string primary = "https://authlib-injector.yushi.moe/artifact/56/" + AgentFile;
+            const string mirror = "https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/56/" + AgentFile;
+            var sources = DownloadSource.Mode == "bmclapi" ? new[] { mirror, primary } : new[] { primary, mirror };
+            Exception? last = null;
+            foreach (var url in sources)
             {
-                if (!await HasExpectedHashAsync(path, ct)) throw;
+                progress?.Report("正在下载 LittleSkin 登录组件 · " + new Uri(url).Host);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                try
+                {
+                    var bytes = await Downloads.GetByteArrayAsync(url, timeout.Token);
+                    if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(AgentHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("登录组件校验失败。");
+                    await File.WriteAllBytesAsync(temp, bytes, ct);
+                    File.Move(temp, path, true);
+                    return path;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    last = ex;
+                }
             }
-            return path;
+            throw new IOException("无法下载或校验 LittleSkin 登录组件，请检查网络后重试。", last);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
