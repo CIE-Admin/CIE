@@ -18,29 +18,90 @@ internal static class LinuxLauncher
         return path;
     }
 
-    internal static async Task InstallUpdateAsync(string archive)
+    // A single-file .NET process can still load assemblies from its original path.
+    // Start an independent helper while that path is intact. It alone owns the
+    // staged files after Process.Start succeeds. Never interpolate paths into sh.
+    private const string InstallScript = """
+        parent=$1
+        target=$2
+        work=$3
+        token=$4
+        shift 4
+        cleanup() {
+            /bin/rm -f "$work/next" "$work/previous" "$work/ready"
+            /bin/rmdir "$work"
+        }
+        rollback() {
+            cleanup
+            export CIE_UPDATE_RESULT=rollback
+            exec "$target" "$@"
+        }
+        i=0
+        while kill -0 "$parent" 2>/dev/null; do
+            if [ "$i" -ge 150 ]; then cleanup; exit 1; fi
+            /bin/sleep 0.2
+            i=$((i + 1))
+        done
+        if [ ! -f "$target" ] || [ -L "$target" ]; then cleanup; exit 1; fi
+        /bin/ln "$target" "$work/previous" 2>/dev/null ||
+            /bin/cp -p "$target" "$work/previous" || rollback "$@"
+        /bin/mv -fT "$work/next" "$target" || rollback "$@"
+        CIE_UPDATE_RESULT="$token" "$target" "$@" &
+        child=$!
+        i=0
+        while [ ! -f "$work/ready" ]; do
+            if ! kill -0 "$child" 2>/dev/null; then
+                if [ -f "$work/ready" ]; then break; fi
+                /bin/mv -fT "$work/previous" "$target" || exit 1
+                rollback "$@"
+            fi
+            # Never replace the executable of a slow but still running process.
+            if [ "$i" -ge 300 ]; then exit 1; fi
+            /bin/sleep 0.2
+            i=$((i + 1))
+        done
+        cleanup
+        """;
+
+    internal static async Task InstallUpdateAsync(string archive, bool checkUi = false)
     {
         var current = Executable();
-        var staging = current + "." + Guid.NewGuid().ToString("N");
-        var previous = staging + ".previous";
+        var directory = Path.GetDirectoryName(current)!;
+        var token = Guid.NewGuid().ToString("N");
+        var work = Path.Combine(directory, ".cie-update-" + token);
+        Directory.CreateDirectory(work, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var staging = Path.Combine(work, "next");
         try
         {
             await ExtractAsync(archive, staging);
-            // Stage on the same filesystem so that the running binary can be replaced atomically.
-            File.Replace(staging, current, previous);
-            try
+            var start = new ProcessStartInfo("/bin/sh")
             {
-                using var child = Process.Start(new ProcessStartInfo(current) { UseShellExecute = false })
-                    ?? throw new IOException("无法重新启动 CIE。");
-            }
-            catch
-            {
-                File.Move(previous, current, true);
-                throw;
-            }
-            File.Delete(previous);
+                UseShellExecute = false, WorkingDirectory = directory,
+                ArgumentList = { "-c", InstallScript.ReplaceLineEndings("\n"), "cie-update",
+                    Environment.ProcessId.ToString(), current, work, token }
+            };
+            if (checkUi) start.ArgumentList.Add("--check-ui");
+            using var helper = Process.Start(start) ?? throw new IOException("无法启动 Linux 更新程序。");
         }
-        finally { File.Delete(staging); }
+        catch
+        {
+            File.Delete(staging);
+            Directory.Delete(work);
+            throw;
+        }
+    }
+
+    internal static bool ConfirmWindowOpened()
+    {
+        var result = Environment.GetEnvironmentVariable("CIE_UPDATE_RESULT");
+        Environment.SetEnvironmentVariable("CIE_UPDATE_RESULT", null);
+        if (Guid.TryParseExact(result, "N", out _))
+        {
+            var directory = Path.GetDirectoryName(Executable())!;
+            var work = Path.Combine(directory, ".cie-update-" + result);
+            using var ready = new FileStream(Path.Combine(work, "ready"), FileMode.CreateNew, FileAccess.Write);
+        }
+        return result != "rollback";
     }
 
     internal static async Task ExtractAsync(string archive, string destination)

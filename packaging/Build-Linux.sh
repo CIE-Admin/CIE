@@ -13,3 +13,9 @@ mkdir -p dist
 archive=CIE-Linux-x64.tar.gz
 tar -czf "dist/$archive" -C "$stage" CIE-Launcher
 (cd dist && sha256sum "$archive" > "$archive.sha256")
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  dotnet publish Mac/Checks/CIE.Mac.Checks.csproj -c Release -r linux-x64 --self-contained true \
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:DebugType=None -o "$stage/probe"
+  timeout 150 xvfb-run -a bash packaging/Test-LinuxUpdate.sh "$stage" "$PWD/dist/$archive"
+fi

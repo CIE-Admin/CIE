@@ -79,6 +79,20 @@ public partial class MainWindow : Window
         GameStatusText.Text = sessionWarning;
         Opened += async (_, _) =>
         {
+            if (OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    if (!LinuxLauncher.ConfirmWindowOpened())
+                    {
+                        GameStatusText.Text = "更新未完成，已恢复原版本。请检查磁盘空间和启动器目录的写入权限。";
+                        DiagnosticLogger.WriteError("Linux 更新", GameStatusText.Text);
+                        return; // Do not immediately offer the same failed update again.
+                    }
+                }
+                catch (IOException ex) { DiagnosticLogger.WriteError("Linux 更新确认", ex.Message); }
+                catch (UnauthorizedAccessException ex) { DiagnosticLogger.WriteError("Linux 更新确认", ex.Message); }
+            }
             if (Environment.GetCommandLineArgs().Contains("--check-ui"))
             {
                 try

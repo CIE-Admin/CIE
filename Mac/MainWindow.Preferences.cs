@@ -101,10 +101,16 @@ public partial class MainWindow
         {
             try
             {
+                GameStatusText.Text = "更新包校验通过，正在准备重启…";
                 await LinuxLauncher.InstallUpdateAsync(zip);
                 Close();
             }
-            finally { File.Delete(zip); }
+            finally
+            {
+                try { File.Delete(zip); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { DiagnosticLogger.WriteError("清理更新包", ex.Message); }
+            }
             return;
         }
         var folder = Directory.CreateDirectory(Path.Combine(DataDir, "updates", "mac-" + Guid.NewGuid().ToString("N"))).FullName;

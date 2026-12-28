@@ -2,6 +2,22 @@ using CIE;
 using System.Diagnostics;
 
 if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+// Only the standalone test executable accepts a local update fixture.
+if (OperatingSystem.IsLinux() && args is ["--probe-update", var package])
+{
+    var before = new FileInfo(LinuxLauncher.Executable()).Length;
+    await LinuxLauncher.InstallUpdateAsync(package, checkUi: true);
+    await Task.Delay(600);
+    if (new FileInfo(LinuxLauncher.Executable()).Length != before)
+        throw new Exception("The updater replaced a live single-file bundle.");
+    return;
+}
+if (OperatingSystem.IsLinux() && args is ["--check-ui"])
+{
+    if (LinuxLauncher.ConfirmWindowOpened()) throw new Exception("Missing rollback status.");
+    File.WriteAllText("rollback.ok", "restored");
+    return;
+}
 var root = Directory.CreateTempSubdirectory("cie-desktop-check-").FullName;
 if (OperatingSystem.IsLinux())
 {
